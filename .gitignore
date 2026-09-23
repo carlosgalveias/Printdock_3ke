@@ -1,0 +1,20 @@
+# deps
+node_modules/
+
+# build outputs (regenerable via `npm run build`)
+dist/
+
+# Android gradle
+apk/.gradle/
+apk/app/build/
+apk/local.properties
+
+# scratch / throwaway probes (keep the real test files)
+_*.mjs
+debug*.mjs
+live_dump.mjs
+*.bak*
+
+# OS
+Thumbs.db
+.DS_Store
