@@ -6,11 +6,13 @@ import {
 import {
   fetchHistory, fetchLibrary, fetchThumbnail, fetchGcode, delGcode,
   probePrinter, hostOf, baseFromWs, fetchStatus, startPrint,
-} from './printer.js'
+  setUrl as setPrinterUrl,
+} from './adapter.js'
 import { openViewer3d } from './viewer3d.js'
 
 const app = document.getElementById('app')
 let state = load()
+setPrinterUrl(state.printerUrl)
 
 // ---------- helpers ----------
 const el = (tag, cls, html) => {
@@ -772,6 +774,7 @@ function renderSettings() {
 
   const bind = (selSel, key) => { const n = document.querySelector(selSel); n && (n.oninput = e => { state[key] = e.target.value; persist() }) }
   bind('#s-printer', 'printerUrl')
+  document.querySelector('#s-printer').onchange = e => { setPrinterUrl(e.target.value) }
   bind('#s-kwh', 'pricePerKwh'); state.pricePerKwh = num(document.getElementById('s-kwh').value)
   bind('#s-w', 'powerWatts'); state.powerWatts = num(document.getElementById('s-w').value)
   // currency: flip the symbol app-wide (recalc every money view). Re-render
