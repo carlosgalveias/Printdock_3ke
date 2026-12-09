@@ -985,7 +985,8 @@ function renderSettings() {
           <button data-delf="${i}" class="iconbtn">✕</button>
         </div>`).join('')}
       <button id="add-mat" class="ghost">+ add material</button>
-    </div>`
+    </div>
+    <p class="hint" style="text-align:center;margin:10px 0">build ${__APP_BUILD__}</p>`
 
   const bind = (selSel, key) => { const n = document.querySelector(selSel); n && (n.oninput = e => { state[key] = e.target.value; persist() }) }
   // ---- printer list: rename / re-address / remove / add ----
