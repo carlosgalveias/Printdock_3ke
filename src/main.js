@@ -51,9 +51,24 @@ function toast(msg, ok = true) {
 }
 function persist() { save(state) }
 
-// one row per gcode FILE. source:'file' = came from the gcode-library import
-// ("Import ALL gcode files"); anything else = measured history import.
+// one row per gcode FILE. A row can belong to BOTH tabs: the same file may be
+// a measured print (History) AND sit on the SD card (Gcode). Membership is
+// therefore two independent flags, not one 'source' string.
+//
+// BUG THIS REPLACES: a single `source` made the tabs mutually exclusive
+// (gcode = source==='file', history = source!=='file') and importAllGcodes()
+// skipped keys already in state.history. Importing History first therefore
+// claimed the row, the gcode import skipped it, and the Gcode tab stayed
+// empty — you could never sync from gcode after syncing history.
 const jobKey = j => j.gcodeName
+
+// Rows persisted by older builds carry only `source`. Translate once so
+// existing localStorage rows keep their tab placement.
+function normalizeRow(j) {
+  if (j.fromFile == null) j.fromFile = j.source === 'file' ? true : false
+  if (j.fromHistory == null) j.fromHistory = j.source === 'file' ? false : true
+  return j
+}
 
 function blobToDataUrl(b) {
   return new Promise((res, rej) => {
@@ -66,9 +81,9 @@ function blobToDataUrl(b) {
 
 // ---------- tabs ----------
 let activeTab = 'status'
-// which rows show in the current jobs tab, by source
-const rowsFor = tab => state.history.map((j, i) => ({ j, i }))
-  .filter(({ j }) => tab === 'gcode' ? j.source === 'file' : j.source !== 'file')
+// which rows show in the current jobs tab, by membership flag
+const rowsFor = tab => state.history.map(normalizeRow).map((j, i) => ({ j, i }))
+  .filter(({ j }) => tab === 'gcode' ? !!j.fromFile : !!j.fromHistory)
 
 function setTab(name) {
   activeTab = name
@@ -967,21 +982,28 @@ async function importHistory() {
       await hydrateJob(j, base)
     }
     const byKey = new Map()
-    state.history.forEach(j => byKey.set(jobKey(j), j))
+    state.history.forEach(j => byKey.set(jobKey(normalizeRow(j)), j))
     let added = 0
     for (const j of jobs) {
+      normalizeRow(j).fromHistory = true
       const k = jobKey(j)
       if (!byKey.has(k)) { byKey.set(k, j); added++ }
       else {
-        const e = byKey.get(k)
+        // this file is already known (it may have come from the gcode library
+        // only) — keep the existing row and just mark it as history as well.
+        const e = normalizeRow(byKey.get(k))
+        e.fromHistory = true
         if (!e.timeSec && j.timeSec) e.timeSec = j.timeSec
         if (!e.thumb && j.thumb) e.thumb = j.thumb
       }
     }
     state.history = [...byKey.values()].sort((a, b) => b.start - a.start)
     state.printerBase = base
-    // get the missing thumbnails NOW and store them locally (data: URLs in
-    // localStorage) — the user's explicit ask: "just get it and then store it"
+    // PERSIST FIRST. The rows (and their fromHistory/fromFile flags) used to
+    // live only in memory: backfillThumbs() only calls persist() when it
+    // actually saved a thumbnail, so an import with no thumbnails was lost on
+    // the next reload. Persist unconditionally, then backfill.
+    persist()
     const saved = await backfillThumbs()
     status.textContent = `imported +${added} new · ${saved} thumb(s) saved (list ${state.history.length})`
     toast(`+${added} new — list ${state.history.length}.`)
@@ -1011,17 +1033,31 @@ async function importAllGcodes() {
     const { base, files } = await fetchLibrary(state.printerUrl, { onProgress: p => status.textContent = '… ' + p.step })
     status.textContent = `got ${files.length} gcode files…`
     state.printerBase = base
-    const have = new Set(state.history.map(jobKey))
+    // A gcode file may ALREADY be a row because it was imported as history.
+    // The old code skipped those keys outright, so importing history first
+    // left the Gcode tab permanently empty. Merge instead: flag the row as a
+    // file row and fill in only the fields the SD listing knows better.
+    const byKey = new Map()
+    state.history.forEach(j => byKey.set(jobKey(normalizeRow(j)), j))
     let added = 0
     for (const j of files) {
-      if (have.has(jobKey(j))) continue
-      j.source = 'file'
-      j.timeSec = j.timeSec || parseTimeName(j.gcodeName)
-      j.material = state.materialOverrides[j.gcodeName] || parseMaterial(j.gcodeName)
-      state.history.push(j)
-      added++
+      normalizeRow(j).fromFile = true
+      const k = jobKey(j)
+      const e = byKey.get(k)
+      if (!e) { j.timeSec = j.timeSec || parseTimeName(j.gcodeName)
+        j.material = state.materialOverrides[j.gcodeName] || parseMaterial(j.gcodeName)
+        byKey.set(k, j); added++; continue }
+      // same file already present (imported as history) — do NOT skip it.
+      e.fromFile = true
+      if (e.delPath == null) e.delPath = j.delPath
+      if (e.filename == null) e.filename = j.filename
+      if (!e.thumbUrl) e.thumbUrl = j.thumbUrl
+      if (!e.timeSec) e.timeSec = j.timeSec || parseTimeName(j.gcodeName)
+      if (e.material == null) e.material = state.materialOverrides[j.gcodeName] || parseMaterial(j.gcodeName)
+      if (!e.start && j.start) e.start = j.start
+      if (!e.materialMm && j.materialMm) e.materialMm = j.materialMm
     }
-    state.history.sort((a, b) => b.start - a.start)
+    state.history = [...byKey.values()].sort((a, b) => (b.start || 0) - (a.start || 0))
     // thumbnails for these rows too: fetch at import time, store as data: URLs
     const saved = await backfillThumbs()
     persist()

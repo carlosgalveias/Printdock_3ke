@@ -1,19 +1,27 @@
 // Moonraker / Klipper client — rooted Ender 3 KE.
-// Speaks the Moonraker JSON-RPC 2.0 API over WebSocket (default ws://<ip>:7125).
-// This is the SAME API Mainsail/Fluidd speak, so it's the stable, supported
-// surface (printer.objects.query, printer.print.*, machine.files.*, files.*).
 //
-// Everything runs over ONE WebSocket connection per call — no separate HTTP
-// fetch, so there's no CORS to worry about (the stock 9999 path used HTTP:80
-// for gcode/thumbnails; here it's all JSON-RPC).
+// Speaks the Moonraker JSON-RPC 2.0 API. Two transports, one port (7125):
+//   • JSON-RPC over WebSocket  (status, start, file list/metadata/delete, job
+//     history)  —  what Mainsail/Fluidd use for control.
+//   • plain HTTP on the SAME port  (raw gcode + thumbnail bytes)  —  Moonraker
+//     serves files over HTTP; there is NO files.read RPC.
+//
+// Method names below are confirmed against the authoritative sources:
+//   • the Moonraker/Guppy source  (docs/external_api/*.md, register_endpoint)
+//   • the real Mainsail client bundle  (mainsail-crew/mainsail, develop)
+// They agree.  This file was rewritten after cross-checking against them.
+//
+// NOTE — file bytes (gcode/thumbnails) come over HTTP, NOT RPC:
+//   GET http://<host>:7125/server/files/gcodes/<path>
+// Mainsail builds exactly this URL.  The JSON-RPC is for control + listing;
+// the bytes are plain HTTP on the same port.
 
-// ---------- JSON-RPC transport ----------
+// ---------- JSON-RPC over WebSocket ----------
 let __id = 1
 function nextId() { return __id++ }
 
 // Open the socket and run ONE JSON-RPC request. Resolves `result`, rejects on
-// error/close/timeout. A single connection per call keeps this read-only and
-// simple (same shape as the stock client's fetchStatus).
+// error/close/timeout. One connection per call = read-only + simple.
 function rpc(wsUrl, method, params, timeout = 8000) {
   return new Promise((resolve, reject) => {
     const url = String(wsUrl || '').startsWith('ws') ? wsUrl : 'ws://' + wsUrl
@@ -40,35 +48,46 @@ function rpc(wsUrl, method, params, timeout = 8000) {
   })
 }
 
+// ---------- host / base helpers ----------
 function _host(wsUrl) {
   const s = String(wsUrl || '').trim()
-  const u = /^[a-z]+:\/\//i.test(s) ? s : 'ws://' + s
+  const u = /^[a-z]+:\/\/\/?/i.test(s) ? s : 'ws://' + s
   try { return new URL(u).host.split(':')[0] } catch (e) { return s.replace(/\/.*$/, '').split(':')[0] }
 }
-function _base(wsUrl) { return 'http://' + _host(wsUrl) + ':80' }
+// Moonraker serves BOTH the JSON-RPC WebSocket and the HTTP file routes on the
+// SAME port (7125).  So the file base is http://<host>:7125 (NOT :80 — that's
+// the stock Creality HTTP port, which doesn't exist on a rooted box).
+function _base(wsUrl) { return 'http://' + _host(wsUrl) + ':7125' }
 
-function b64ToBytes(b64) {
-  if (typeof Buffer !== 'undefined') return new Uint8Array(Buffer.from(b64, 'base64'))
-  const bin = atob(b64)
-  const out = new Uint8Array(bin.length)
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i)
-  return out
+// Small text/binary fetchers over plain HTTP (no WS, no JSON-RPC).
+async function _httpText(url, timeout = 30000) {
+  const r = await fetch(url, { mode: 'cors' })
+  if (!r.ok) return null
+  return await r.text()
 }
-function bytesToText(bytes) { return new TextDecoder().decode(bytes) }
-function concat(u8s) {
-  let n = 0
-  for (const u of u8s) n += u.length
-  const out = new Uint8Array(n)
-  let o = 0
-  for (const u of u8s) { out.set(u, o); o += u.length }
-  return out
+async function _httpBlob(url, type, timeout = 30000) {
+  const r = await fetch(url, { mode: 'cors' })
+  if (!r.ok) return null
+  return new Blob([await r.arrayBuffer()], { type: type })
+}
+
+// encode each path segment separately (keeps the "/" separators) — a bare
+// encodeURIComponent(p) would turn "/" into %2F and break subdir paths.
+function seg(p) {
+  return String(p || '').split('/').map(s => s ? encodeURIComponent(s) : s).join('/')
+}
+
+// gcodePath is RELATIVE TO the gcodes root (e.g. "NAME.gcode" or "sub/NAME.gcode").
+// The HTTP route is /server/files/gcodes/<path>.  Mainsail builds exactly this.
+function _fileUrl(wsUrl, relPath) {
+  const p = String(relPath || '').replace(/^\//, '')
+  if (!p) return null
+  return _base(wsUrl) + '/server/files/gcodes/' + seg(p)
 }
 
 // ---------- live status ----------
 // Query the objects the UI renders. Returns the SAME normalized shape the
-// stock client yields, so renderStatus() is untouched:
-//   state, printState, printFileName, printProgress, nozzleTemp, bedTemp0,
-//   modelFanPct, printJobTime, printLeftTime
+// stock client yields, so renderStatus() is untouched.
 export async function fetchStatus(wsUrl, timeout = 8000) {
   const r = await rpc(wsUrl, 'printer.objects.query', {
     objects: {
@@ -113,13 +132,15 @@ function normalizeStatus(st) {
 }
 
 // ---------- files (SD) ----------
+// server.files.list { root:'gcodes' } -> a BARE ARRAY of
+//   { path, modified, size, permissions }   (path is relative to the root).
 export async function fetchLibrary(wsUrl, { onProgress } = {}) {
   onProgress && onProgress({ step: 'open' })
   const base = _base(wsUrl)
   let files = []
   try {
-    const r = await rpc(wsUrl, 'machine.files.list', { root: 'gcodes' }, 12000)
-    const list = (r && r.files) || (Array.isArray(r) ? r : [])
+    const r = await rpc(wsUrl, 'server.files.list', { root: 'gcodes' }, 12000)
+    const list = Array.isArray(r) ? r : (r && r.files) || []
     files = parseFiles(list, base)
   } catch (e) { /* leave empty — UI shows "got 0 files" */ }
   onProgress && onProgress({ step: 'parsed' })
@@ -129,33 +150,42 @@ export async function fetchLibrary(wsUrl, { onProgress } = {}) {
 function parseFiles(list, base) {
   const out = []
   for (const f of list || []) {
-    const name = f.name || String(f.path || '').split('/').pop() || ''
-    const path = f.path || name
+    // path is relative to the gcodes root; keep it for fetch/delete, basename
+    // for display.
+    const rel = String(f.path || f.filename || '').replace(/^\//, '')
+    const name = rel.split('/').pop() || ''
+    if (!name) continue
     out.push({
-      filename: path,
+      filename: rel,
       gcodeName: name,
-      delPath: path,             // machine.files.delete takes "path"
-      start: Math.round((f.date || 0) * 1000),
+      delPath: rel,            // server.files.delete_file wants "gcodes/<rel>"
+      start: Math.round((f.modified || f.date || 0) * 1000),
+      size: f.size || 0,
       timeSec: 0,
       materialMm: 0,
       source: 'file',
-      thumbUrl: null,            // filled best-effort by fetchThumbnail
+      thumbUrl: null,          // filled best-effort by fetchThumbnail
     })
   }
   out.sort((a, b) => (b.start || 0) - (a.start || 0))
   return out
 }
 
-// "History" = completed jobs (server.job_history). If that object isn't
-// enabled, fall back to the SD file list so the tab still shows real data.
+// "History" = completed jobs. server.history.list { limit, order } ->
+//   { count, jobs:[ { job_id, filename, exists, start_time, end_time,
+//                    print_duration, total_duration, status, … } ] }
+// Falls back to the SD file list so the tab still shows real data if the
+// history component is disabled.
 export async function fetchHistory(wsUrl, { onProgress } = {}) {
   const base = _base(wsUrl)
   let jobs
+  let usedHistory = false
   try {
-    const r = await rpc(wsUrl, 'server.job_history', {}, 12000)
-    jobs = (r && r.jobs) || (Array.isArray(r) ? r : [])
-    jobs = parseJobHistory(jobs)
-  } catch (e) {
+    const r = await rpc(wsUrl, 'server.history.list', { limit: 50, order: 'desc' }, 12000)
+    const arr = (r && r.jobs) || (Array.isArray(r) ? r : [])
+    if (arr.length) { jobs = parseJobHistory(arr); usedHistory = true }
+  } catch (e) { /* fall through to SD list */ }
+  if (!jobs) {
     onProgress && onProgress({ step: 'list' })
     const fl = await fetchLibrary(wsUrl, { onProgress })
     jobs = fl.files.map(j => ({ ...j, finished: 0 }))
@@ -168,14 +198,20 @@ export async function fetchHistory(wsUrl, { onProgress } = {}) {
 function parseJobHistory(jobs) {
   const out = []
   for (const j of jobs || []) {
-    const fname = j.filename || ''
+    // history `filename` may be "NAME.gcode" or "gcodes/NAME.gcode"; make it
+    // relative to the gcodes root (strip a leading gcodes/ if present).
+    let rel = String(j.filename || j.path || '').replace(/^\//, '')
+    if (/^gcodes\//i.test(rel)) rel = rel.replace(/^gcodes\//i, '')
+    const name = rel.split('/').pop() || rel
     out.push({
-      filename: fname,
-      gcodeName: fname.split('/').pop() || fname,
+      filename: rel,
+      gcodeName: name,
+      delPath: rel,
       start: Math.round((j.start_time || 0) * 1000),
-      timeSec: j.duration || 0,
+      timeSec: j.print_duration || j.duration || 0,
       materialMm: 0,
-      finished: (j.state === 'complete' || (j.info && j.info.state === 'complete')) ? 1 : 0,
+      finished: j.status === 'complete' ? 1 : 0,
+      exists: j.exists != null ? j.exists : true,
       thumbUrl: null,
     })
   }
@@ -183,75 +219,72 @@ function parseJobHistory(jobs) {
 }
 
 // ---------- gcode download (3D viewer) ----------
-// files.read is size-capped by max_read_size (default ~1MB), so read in 1MB
-// chunks — the same thing Mainsail's own viewer does. Returns a text string
-// (or null).
+// Moonraker serves the raw bytes over HTTP (there is NO files.read RPC).
+// GET http://<host>:7125/server/files/gcodes/<path>  ->  text (or null).
 export async function fetchGcode(wsUrl, gcodePath) {
-  const name = String(gcodePath || '').split('/').pop() || ''
-  if (!name) return null
-  const CHUNK = 1 << 20
-  try {
-    // size first (so we know how many chunks)
-    let size = 0
-    try {
-      const info = await rpc(wsUrl, 'files.metadata', { filename: name, root: 'gcodes' }, 8000)
-      size = (info && info.size) || 0
-    } catch (e) { /* unknown size */ }
-
-    if (!size) {
-      // small file / no metadata: one-shot read
-      const r = await rpc(wsUrl, 'files.read', { filename: name, root: 'gcodes' }, 30000)
-      if (r && r.data) return bytesToText(b64ToBytes(r.data))
-      return null
-    }
-
-    const chunks = []
-    for (let off = 0; off < size; off += CHUNK) {
-      const end = Math.min(off + CHUNK, size)
-      const r = await rpc(wsUrl, 'files.read', { filename: name, root: 'gcodes', start: off, end: end - 1 }, 25000)
-      if (!r || !r.data) return null
-      chunks.push(b64ToBytes(r.data))
-      off = end - 1               // advance past what we read
-    }
-    return bytesToText(concat(chunks))
-  } catch (e) {
-    return null
-  }
+  const rel = String(gcodePath || '').replace(/^\//, '')
+  if (!rel) return null
+  const u = _fileUrl(wsUrl, rel)
+  if (!u) return null
+  try { return await _httpText(u) } catch (e) { return null }
 }
 
 // ---------- thumbnails (best-effort) ----------
-// Moonraker has no "get thumbnail" RPC; Mainsail serves them under the gcodes
-// root. Try the common paths; return null if absent (UI degrades to no image —
-// same as a 404 on the stock path).
+// Two sources, in order:
+//   1. server.files.metadata { root:'gcodes', path } -> .thumbnails[] with a
+//      real relative_path (this is what Mainsail uses);
+//   2. the conventional PrusaSlicer/Moonraker layout  thumb/<stem>/1.png.
+// Return a Blob, or null (UI degrades to no image — same as a 404 on stock).
 export async function fetchThumbnail(wsUrl, gcodePath) {
-  const name = String(gcodePath || '').split('/').pop() || ''
+  const rel = String(gcodePath || '').replace(/^\//, '')
+  const name = rel.split('/').pop() || ''
   const stem = name.replace(/\.gcode$/i, '')
-  if (!stem) return null
-  const tries = [
-    { root: 'gcodes', filename: 'thumb/' + stem + '.png' },
-    { root: 'gcodes', filename: stem + '.png' },
-  ]
-  for (const c of tries) {
-    try {
-      const r = await rpc(wsUrl, 'files.read', { filename: c.filename, root: c.root }, 8000)
-      if (r && r.data) {
-        const bytes = b64ToBytes(r.data)
-        return new Blob([bytes], { type: 'image/png' })
-      }
-    } catch (e) { /* try next */ }
-  }
+  if (!rel) return null
+
+  // 1) real thumbnail path from the file manager metadata
+  //    params = { filename } (relative to the gcodes root); the result's
+  //    thumbnails[].relative_path is relative to the gcode's PARENT dir, so
+  //    the byte URL is /server/files/gcodes/<rel>/<relative_path>.
+  try {
+    const md = await rpc(wsUrl, 'server.files.metadata', { filename: rel }, 8000)
+    const thumbs = (md && md.thumbnails) || []
+    const t = (thumbs.find(x => (x.width || 0) >= 128) || thumbs[0]) || null
+    if (t && t.relative_path) {
+      // relative_path is e.g. ".thumbs/NAME-100x100.png" — relative to the
+      // gcode's PARENT dir (a .thumbs/ folder SIBLING to the gcode), not
+      // nested under it.  So the full root-relative path is
+      //   <parentDir(rel)>/<relative_path>   ->   gcodes/.thumbs/NAME-*.png
+      const parentDir = rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : ''
+      const thumbRel = (parentDir ? parentDir + '/' : '') + t.relative_path
+      const b = await _httpBlob(
+        _base(wsUrl) + '/server/files/gcodes/' + seg(thumbRel),
+        'image/png')
+      if (b) return b
+    }
+  } catch (e) { /* try conventional path */ }
+
+  // 2) conventional layout
+  const u = _fileUrl(wsUrl, 'thumb/' + stem + '/1.png')
+  try {
+    const b = await _httpBlob(u, 'image/png')
+    if (b) return b
+  } catch (e) { /* fall through */ }
   return null
 }
 
 // ---------- print control ----------
+// server.files.delete_file { path:'gcodes/<rel>' }  (WS-only transport).
 export async function delGcode(wsUrl, gcodePath) {
-  const name = String(gcodePath || '').split('/').pop() || ''
-  await rpc(wsUrl, 'machine.files.delete', { filename: name, root: 'gcodes' }, 8000)
+  const rel = String(gcodePath || '').replace(/^\//, '')
+  const path = /^gcodes\//i.test(rel) ? rel : 'gcodes/' + rel
+  await rpc(wsUrl, 'server.files.delete_file', { path }, 8000)
   return true
 }
 
+// printer.print.start { filename }  —  filename is relative to the gcodes root.
 export async function startPrint(wsUrl, gcodePath) {
-  const name = String(gcodePath || '').split('/').pop() || ''
-  await rpc(wsUrl, 'printer.print.start', { filename: name }, 8000)
+  const rel = String(gcodePath || '').replace(/^\//, '')
+  const filename = /^gcodes\//i.test(rel) ? rel.replace(/^gcodes\//i, '') : rel
+  await rpc(wsUrl, 'printer.print.start', { filename }, 8000)
   return true
 }
