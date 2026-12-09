@@ -50,7 +50,11 @@ function toast(msg, ok = true) {
   document.body.appendChild(t)
   setTimeout(() => t.remove(), 2600)
 }
-function persist() { save(state) }
+function persist() {
+  const r = save(state)
+  if (r === 'fail') toast('Storage full — could not save. Remove old history rows.', false)
+  else if (r === 'trimmed') toast('Storage full — oldest thumbnails dropped.', false)
+}
 
 // one row per gcode FILE. A row can belong to BOTH tabs: the same file may be
 // a measured print (History) AND sit on the SD card (Gcode). Membership is

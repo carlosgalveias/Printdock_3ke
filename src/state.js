@@ -82,9 +82,22 @@ export function migrateMultiPrinter(d) {
   return d
 }
 
+// Quota-aware save. Thumbnails are data-URLs inside the same localStorage
+// entry; a big history (hundreds of rows) can exceed the WebView's ~5 MB
+// budget, and a silent save failure loses every thumbnail fetched. On quota
+// error: drop stored thumbs from the OLDEST rows (in batches) and retry —
+// recent prints keep their picture; trimmed rows lazy-load from the printer
+// while online instead. Returns 'ok' | 'trimmed' | 'fail'.
 export function save(state) {
-  try { localStorage.setItem(LS_KEY, JSON.stringify(state)) }
-  catch (e) { console.warn('store save failed', e) }
+  try { localStorage.setItem(LS_KEY, JSON.stringify(state)); return 'ok' } catch (e) { }
+  const byOld = (state.history || []).slice().sort((a, b) => (a.start || 0) - (b.start || 0))
+  let dropped = 0
+  for (let i = 0; i < byOld.length; i += 10) {
+    for (const r of byOld.slice(i, i + 10)) if (r.thumb) { delete r.thumb; dropped++ }
+    try { localStorage.setItem(LS_KEY, JSON.stringify(state)); return dropped ? 'trimmed' : 'ok' } catch (e2) { }
+  }
+  try { localStorage.setItem(LS_KEY, JSON.stringify(state)); return dropped ? 'trimmed' : 'ok' }
+  catch (e3) { console.warn('store save failed', e3); return 'fail' }
 }
 
 export function filamentByName(state, name) {
