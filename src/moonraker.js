@@ -34,7 +34,7 @@ function rpc(wsUrl, method, params, timeout = 8000) {
       if (ws) { try { ws.close() } catch (e) {} }
       if (err) reject(err); else resolve(val)
     }
-    try { ws = new WebSocket(url) } catch (e) { settle(new Error('moonraker: bad url: ' + e)); return }
+    try { ws = new WebSocket(_wsUrl(url)) } catch (e) { settle(new Error('moonraker: bad url: ' + e)); return }
     ws.onerror = () => settle(new Error('moonraker: socket error (CORS/host/port)'))
     ws.onclose = () => settle(new Error('moonraker: socket closed'))
     ws.onopen = () => ws.send(JSON.stringify({ jsonrpc: '2.0', method, params: params || {}, id: nextId() }))
@@ -58,6 +58,48 @@ function _host(wsUrl) {
 // SAME port (7125).  So the file base is http://<host>:7125 (NOT :80 — that's
 // the stock Creality HTTP port, which doesn't exist on a rooted box).
 function _base(wsUrl) { return 'http://' + _host(wsUrl) + ':7125' }
+
+// Moonraker serves JSON-RPC on the /websocket path — a bare ws://host:7125/
+// handshakes to 404 on real Moonraker (fakes accept any path, so only a live
+// printer catches this). Keep any explicit path the user typed.
+function _wsUrl(u) {
+  try {
+    const x = new URL(u)
+    if (!x.pathname || x.pathname === '/') x.pathname = '/websocket'
+    return x.toString()
+  } catch { return u }
+}
+
+// Real thumbnail byte-URL for one gcode, via server.files.metadata (this
+// Creality fork has no verbose get_info). relative_path is relative to the
+// gcode's PARENT dir (e.g. ".thumbs/NAME-300x300.png"); bytes are served at
+// /server/files/gcodes/<parent>/<relative_path> with CORS *. Biggest thumb,
+// preferring >=128px. Returns null when the file carries no thumbnails.
+export async function thumbUrlFor(wsUrl, rel) {
+  rel = String(rel || '').replace(/^\//, '')
+  if (!rel) return null
+  try {
+    const md = await rpc(wsUrl, 'server.files.metadata', { filename: rel }, 8000)
+    const thumbs = (md && md.thumbnails) || []
+    if (!thumbs.length) return null
+    const t = thumbs.filter(x => (x.width || 0) >= 128).pop() || thumbs[thumbs.length - 1]
+    if (!t || !t.relative_path) return null
+    const parent = rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : ''
+    const parts = [...(parent ? parent.split('/') : []), ...String(t.relative_path).split('/')]
+      .filter(Boolean).map(encodeURIComponent).join('/')
+    return `${_base(wsUrl)}/server/files/gcodes/${parts}`
+  } catch { return null }
+}
+
+// Fill row.thumbUrl best-effort (rows without one, e.g. Moonraker imports).
+export async function hydrateThumbUrls(wsUrl, rows, onProgress) {
+  let i = 0
+  for (const r of rows) {
+    if (!r.thumbUrl && r.filename) r.thumbUrl = await thumbUrlFor(wsUrl, r.filename)
+    onProgress && onProgress({ step: `thumbs ${++i}/${rows.length}` })
+  }
+  return rows
+}
 
 // Small text/binary fetchers over plain HTTP (no WS, no JSON-RPC).
 async function _httpText(url, timeout = 30000) {
@@ -144,6 +186,7 @@ export async function fetchLibrary(wsUrl, { onProgress } = {}) {
     const list = Array.isArray(r) ? r : (r && r.files) || []
     files = parseFiles(list, base)
   } catch (e) { /* leave empty — UI shows "got 0 files" */ }
+  if (files.length) await hydrateThumbUrls(wsUrl, files, onProgress)
   onProgress && onProgress({ step: 'parsed' })
   return { base, files }
 }
@@ -193,6 +236,7 @@ export async function fetchHistory(wsUrl, { onProgress } = {}) {
   }
   jobs.sort((a, b) => (b.start || 0) - (a.start || 0))
   jobs = jobs.slice(0, 50)       // mirror the stock "last 50"
+  await hydrateThumbUrls(wsUrl, jobs, onProgress)
   return { base, jobs }
 }
 

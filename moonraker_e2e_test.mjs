@@ -23,10 +23,11 @@ function check(name, cond) {
 // dead; the adapter must derive :7125 from the SAME host and use it.
 const SEED = JSON.stringify({
   history: [
-    { gcodeName: 'g1.gcode', material: '', materialMm: 30, timeSec: 1800, filename: 'gcode/g1.gcode', delPath: 'gcode/g1.gcode', source: 'file', start: '2026-09-03T10:00:00Z' },
+    { gcodeName: 'g1.gcode', material: '', materialMm: 30, timeSec: 1800, filename: 'gcode/g1.gcode', delPath: 'gcode/g1.gcode', source: 'file', printer: 'p1', start: 1758000000000 },
   ],
   filaments: [{ name: 'PETG', price: 25, density: 1.27 }],
-  printerUrl: 'ws://192.168.1.101:9999',
+  printers: [{ id: 'p1', name: 'Rooted', url: 'ws://192.168.1.101:9999' }],
+  activePrinterId: 'p1',
   currency: 'EUR',
 })
 
@@ -94,18 +95,21 @@ await page.goto(BASE + '/index.html', { waitUntil: 'load', timeout: 20000 })
 // The status card must reach the PRINTING view — but ONLY if auto-detect fell
 // through the dead :9999 and talked Moonraker on :7125.
 await page.waitForFunction(() => {
-  const st = document.querySelector('.status-state')
+  const st = document.querySelector('.pstat-state')
   return st && st.classList.contains('printing')
 }, null, { timeout: 15000 })
+// stats (.stat rows) live in the EXPANDED card — tap to expand
+await page.evaluate(`document.querySelector('.pstat-card').click()`)
+await page.waitForFunction(() => !!document.querySelector('.pstat-card.expanded .stat'), null, { timeout: 6000 })
 
 const card = await page.evaluate(() => {
   const statRows = {}
   document.querySelectorAll('.stat').forEach(rw => {
     const k = (rw.querySelector('.k') && rw.querySelector('.k').textContent || '').trim().replace(/\s+/g, ' ')
     const v = (rw.querySelector('.v') && rw.querySelector('.v').textContent || '').trim()
-    statRows[k] = v
+    statRows[k.toLowerCase()] = v
   })
-  const st = document.querySelector('.status-state')
+  const st = document.querySelector('.pstat-state')
   return {
     stateClass: st ? st.className : '',
     nozzle: statRows['nozzle'], bed: statRows['bed'], part: statRows['part fan'],
@@ -124,7 +128,10 @@ check('did NOT send Creality ReqPrinterPara', !card.sent.some(m => m === 'get'))
 
 // ---- go IDLE so play buttons enable, then prove play -> printer.print.start ----
 await page.evaluate('window.__setMrPrinting(false)')
-await page.waitForFunction('!!document.querySelector(".status-idle-hint")', null, { timeout: 15000 })
+await page.waitForFunction(() => {
+  const c = document.querySelector('.pstat-card')
+  return c && c.classList.contains('idle') && !c.classList.contains('asleep')
+}, null, { timeout: 15000 })
 await page.evaluate(`[...document.querySelectorAll('nav button')].find(b=>b.dataset.tab==='gcode').click()`)
 await page.waitForFunction(`document.querySelector('#jobs-g .job-playbtn') !== null`, null, { timeout: 6000 })
 const playBtn = await page.$('#jobs-g .job-playbtn')

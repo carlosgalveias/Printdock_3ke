@@ -1183,11 +1183,10 @@ async function backfillThumbs() {
   hydrating = true
   let saved = 0
   for (const j of rows) {
-    // each row's thumbnail lives on its ORIGIN printer
-    const pr = printerById(j.printer || state.activePrinterId) || activePrinter()
-    const b0 = pr && pr.url ? baseFromWs(pr.url) : null
-    if (!b0) continue
-    const b = await fetchThumbnail(b0, j.filename)
+    // thumbUrl is a FULL URL on the row's ORIGIN printer (stock :80 or
+    // Moonraker :7125) — fetch it directly; routing via the ACTIVE printer
+    // would send Moonraker rows down the stock path and find nothing.
+    const b = await fetchThumbDirect(j.thumbUrl)
     if (b) { j.thumb = await blobToDataUrl(b); saved++ }
   }
   hydrating = false
@@ -1195,12 +1194,23 @@ async function backfillThumbs() {
   return saved
 }
 
+// Plain image fetch with timeout (Moonraker sends CORS *; stock thumbs are
+// same pattern). Returns a Blob or null.
+async function fetchThumbDirect(url) {
+  try {
+    const r = await fetch(url, { mode: 'cors', signal: AbortSignal.timeout(8000) })
+    if (!r.ok) return null
+    const b = await r.blob()
+    return b.type.startsWith('image/') ? b : null
+  } catch { return null }
+}
+
 async function hydrateJob(j, base) {
   const ov = state.materialOverrides[j.gcodeName]
   j.material = ov || parseMaterial(j.gcodeName)
   if (j.thumb) return
   if (j.thumbUrl) {
-    const b = await fetchThumbnail(base, j.filename)
+    const b = await fetchThumbDirect(j.thumbUrl)
     if (b) j.thumb = await blobToDataUrl(b)
   }
 }

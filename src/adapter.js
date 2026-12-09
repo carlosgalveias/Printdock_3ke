@@ -42,7 +42,8 @@ function stockUrl(printerUrl) {
 }
 function moonrakerUrl(printerUrl) {
   const h = _host(printerUrl)
-  return h ? 'ws://' + h + ':7125' : 'ws://127.0.0.1:7125'
+  // /websocket is the real Moonraker WS path — a bare :7125/ handshakes 404.
+  return h ? 'ws://' + h + ':7125/websocket' : 'ws://127.0.0.1:7125/websocket'
 }
 
 // ---------- detect ----------
