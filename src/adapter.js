@@ -129,6 +129,15 @@ export async function startPrint(printerUrl, gcodePath) {
   return r.proto === 'moonraker' ? MR.startPrint(r.url, gcodePath) : _stockStart(r.url, gcodePath)
 }
 
+// Moonraker thumbnail URL for a file, regardless of which protocol won detect.
+// The Neo answers stock :9999 (so detect = stock) but its :80 thumb endpoint
+// sends no CORS headers — fetch() can't store those bytes. Moonraker :7125
+// serves the same (better) thumbnails WITH CORS, so main.js uses this as the
+// fallback source. Null when the printer has no Moonraker or no thumbs.
+export async function thumbUrlFallback(printerUrl, gcodePath) {
+  return MR.thumbUrlFor(printerUrl, gcodePath)
+}
+
 // baseFromWs / hostOf pass through — the UI still uses them to DISPLAY the 3D
 // base + the Settings pill.
 export { hostOf, baseFromWs }

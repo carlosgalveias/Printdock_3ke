@@ -6,7 +6,7 @@ import {
 import {
   fetchHistory, fetchLibrary, fetchThumbnail, fetchGcode, delGcode,
   probePrinter, hostOf, baseFromWs, fetchStatus, startPrint,
-  setUrl as setPrinterUrl,
+  setUrl as setPrinterUrl, thumbUrlFallback,
 } from './adapter.js'
 import { openViewer3d } from './viewer3d.js'
 
@@ -1186,7 +1186,17 @@ async function backfillThumbs() {
     // thumbUrl is a FULL URL on the row's ORIGIN printer (stock :80 or
     // Moonraker :7125) — fetch it directly; routing via the ACTIVE printer
     // would send Moonraker rows down the stock path and find nothing.
-    const b = await fetchThumbDirect(j.thumbUrl)
+    let b = await fetchThumbDirect(j.thumbUrl)
+    if (!b) {
+      // The Neo answers stock :9999 but its :80 thumbs send no CORS headers,
+      // so fetch() can't store them. Fall back to that printer's Moonraker
+      // endpoint (:7125, ACAO: *) which carries real slicer thumbnails.
+      const pr = printerById(j.printer || state.activePrinterId)
+      if (pr && pr.url) {
+        const u2 = await thumbUrlFallback(pr.url, j.filename)
+        if (u2) b = await fetchThumbDirect(u2)
+      }
+    }
     if (b) { j.thumb = await blobToDataUrl(b); saved++ }
   }
   hydrating = false
@@ -1210,7 +1220,14 @@ async function hydrateJob(j, base) {
   j.material = ov || parseMaterial(j.gcodeName)
   if (j.thumb) return
   if (j.thumbUrl) {
-    const b = await fetchThumbDirect(j.thumbUrl)
+    let b = await fetchThumbDirect(j.thumbUrl)
+    if (!b) {
+      const ap = activePrinter()
+      if (ap && ap.url) {
+        const u2 = await thumbUrlFallback(ap.url, j.filename)
+        if (u2) b = await fetchThumbDirect(u2)
+      }
+    }
     if (b) j.thumb = await blobToDataUrl(b)
   }
 }

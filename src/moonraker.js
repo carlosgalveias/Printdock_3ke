@@ -77,9 +77,16 @@ function _wsUrl(u) {
 // preferring >=128px. Returns null when the file carries no thumbnails.
 export async function thumbUrlFor(wsUrl, rel) {
   rel = String(rel || '').replace(/^\//, '')
+  // stock rows carry the printer's ABSOLUTE SD path (…/gcodes/NAME.gcode);
+  // Moonraker wants the path relative to the gcodes root.
+  const gi = rel.lastIndexOf('gcodes/')
+  if (gi >= 0) rel = rel.slice(gi + 'gcodes/'.length)
   if (!rel) return null
+  // derive the Moonraker endpoint from the HOST alone — the caller may hold a
+  // stock :9999 URL (the Neo answers stock first); the RPC must go to :7125.
+  const mu = 'ws://' + _host(wsUrl) + ':7125/websocket'
   try {
-    const md = await rpc(wsUrl, 'server.files.metadata', { filename: rel }, 8000)
+    const md = await rpc(mu, 'server.files.metadata', { filename: rel }, 8000)
     const thumbs = (md && md.thumbnails) || []
     if (!thumbs.length) return null
     const t = thumbs.filter(x => (x.width || 0) >= 128).pop() || thumbs[thumbs.length - 1]
