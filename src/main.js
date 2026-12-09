@@ -127,6 +127,37 @@ function blobToDataUrl(b) {
   })
 }
 
+// Slicer renders can be near-black (dark model on black bg) and vanish on the
+// app's dark theme. If mean luma < 40, stretch levels (1%-cutoff histogram
+// autocontrast) before storing so the object is visible. Returns original on
+// any failure — a dark thumb still beats none.
+async function fixDarkThumb(dataUrl) {
+  try {
+    const im = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error('img')); i.src = dataUrl })
+    const c = document.createElement('canvas')
+    c.width = im.naturalWidth; c.height = im.naturalHeight
+    const cx = c.getContext('2d', { willReadFrequently: true })
+    cx.drawImage(im, 0, 0)
+    const d = cx.getImageData(0, 0, c.width, c.height), p = d.data
+    const hist = new Uint32Array(256)
+    let sum = 0
+    for (let i = 0; i < p.length; i += 4) { const l = (p[i] + p[i + 1] + p[i + 2]) / 3 | 0; hist[l] += 1; sum += l }
+    const mean = sum / (p.length / 4)
+    if (mean >= 40) return dataUrl
+    const cut = p.length / 4 * 0.01
+    let lo = 0, hi = 255, acc = 0
+    while (lo < 255 && (acc += hist[lo]) < cut) lo++
+    acc = 0
+    while (hi > 0 && (acc += hist[hi]) < cut) hi--
+    if (hi - lo < 10) return dataUrl
+    const scale = 255 / (hi - lo)
+    for (let i = 0; i < p.length; i += 4)
+      for (let k = 0; k < 3; k++) p[i + k] = Math.max(0, Math.min(255, (p[i + k] - lo) * scale))
+    cx.putImageData(d, 0, 0)
+    return c.toDataURL('image/png')
+  } catch { return dataUrl }
+}
+
 // ---------- tabs ----------
 let activeTab = 'status'
 // which rows show in the current jobs tab, by membership flag + printer filter
@@ -1204,7 +1235,7 @@ async function backfillThumbs() {
         if (u2) b = await fetchThumbDirect(u2)
       }
     }
-    if (b) { j.thumb = await blobToDataUrl(b); saved++ }
+    if (b) { j.thumb = await fixDarkThumb(await blobToDataUrl(b)); saved++ }
   }
   hydrating = false
   if (saved) { persist(); renderVisible() }
@@ -1235,7 +1266,7 @@ async function hydrateJob(j, base) {
         if (u2) b = await fetchThumbDirect(u2)
       }
     }
-    if (b) j.thumb = await blobToDataUrl(b)
+    if (b) j.thumb = await fixDarkThumb(await blobToDataUrl(b))
   }
 }
 
