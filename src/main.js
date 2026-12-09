@@ -426,7 +426,9 @@ function summarizeJob(j, idx, isGcode) {
   const f = matchFilament(j.material, state)
   const cost = rowCost(j)
   const units = rowQty(j)
-  const img = j.thumb ? `<img src="${j.thumb}" alt="">` : (j.thumbUrl ? `<img loading="lazy" src="${j.thumbUrl}" data-lazy>` : '')
+  // dead thumbUrl (file removed from the printer) -> hide the <img> instead of
+  // showing the browser's broken-image glyph; the box stays tappable for 3D.
+  const img = j.thumb ? `<img src="${j.thumb}" alt="">` : (j.thumbUrl ? `<img loading="lazy" src="${j.thumbUrl}" data-lazy onerror="this.style.display='none'">` : '')
   const selVal = f ? f.name : (state.filaments.some(fl => fl.name === j.material) ? j.material : '')
   const matOpts = state.filaments.map(fl => `<option value="${fl.name}" ${fl.name === selVal ? 'selected' : ''}>${fl.name}</option>`).join('')
   const names = groupNames()
