@@ -44,6 +44,23 @@ export function load() {
   }
 }
 
+// Address hygiene: a bare IP (or scheme-less host) means the stock Creality WS
+// on :9999. The KE's web server ALSO accepts WS upgrades on :80 but never
+// answers there — a portless address would open a socket (green dot!) yet
+// return no status and no file list. So: default the port, always. Moonraker
+// users type :7125 explicitly and are left alone.
+export function normalizePrinterUrl(v) {
+  let s = String(v || '').trim()
+  if (!s) return ''
+  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(s)) s = 'ws://' + s
+  s = s.replace(/\/+$/, '')
+  try {
+    const u = new URL(s)
+    if (!u.port) s += ':9999'
+  } catch { /* leave odd input as-is; probe will report it */ }
+  return s
+}
+
 // Read-time migration from the single-printer era: if there's a printerUrl but
 // no printers[], create one printer (id 'p-legacy'), make it active and stamp
 // every existing history row with it. The storage KEY and the printerUrl field
@@ -56,6 +73,8 @@ export function migrateMultiPrinter(d) {
     for (const j of d.history || []) if (!j.printer) j.printer = 'p-legacy'
     if (localStorage.getItem(LS_KEY)) d.multiMigrated = true  // one-time toast (main.js)
   }
+  // self-heal addresses saved before the :9999 default existed
+  for (const p of d.printers) p.url = normalizePrinterUrl(p.url)
   if (!d.printers.some(x => x.id === d.activePrinterId && !x.removed)) {
     const first = d.printers.find(x => !x.removed)
     d.activePrinterId = first ? first.id : ''

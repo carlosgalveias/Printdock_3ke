@@ -1,5 +1,5 @@
 import './styles.css'
-import { load, save, defaultState, filamentByName } from './state.js'
+import { load, save, defaultState, filamentByName, normalizePrinterUrl } from './state.js'
 import {
   jobCost, mmToGrams, gramsToMm, parseMaterial, matchFilament,
 } from './cost.js'
@@ -940,7 +940,7 @@ function renderSettings() {
         <div class="prow" data-pid="${p.id}">
           <span class="fdot ${!fleetOk(p.id) ? 'asleep' : isPrinting(p.id) ? 'print' : 'ok'}" title="${fleetOk(p.id) ? 'online' : 'asleep / unreachable'}"></span>
           <input class="p-name" data-pid="${p.id}" value="${escAttr(p.name)}" aria-label="Printer name">
-          <input class="p-url" data-pid="${p.id}" value="${escAttr(p.url)}" placeholder="192.168.1.103" aria-label="Printer address">
+          <input class="p-url" data-pid="${p.id}" value="${escAttr(p.url)}" placeholder="192.168.1.103 → :9999 · or ws://ip:7125" aria-label="Printer address">
           <button class="iconbtn p-del" data-pid="${p.id}" title="Remove printer">✕</button>
         </div>`).join('') || '<div class="row"><span class="hint">No printers yet — add one below.</span></div>'}
       <div class="row"><button id="add-printer" class="ghost">+ add printer</button></div>
@@ -995,7 +995,7 @@ function renderSettings() {
   box.querySelectorAll('.p-url').forEach(inp => {
     inp.onchange = async () => {
       const p = printerById(inp.dataset.pid); if (!p) return
-      p.url = inp.value.trim()
+      p.url = normalizePrinterUrl(inp.value)
       if (p.id === state.activePrinterId) syncPrinterUrl()
       persist()
       await pollPrinter(p)          // warn-don't-block: saving never depends on it

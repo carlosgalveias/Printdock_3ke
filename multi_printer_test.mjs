@@ -69,7 +69,7 @@ const SEED_MULTI = JSON.stringify({
 
 const SEED_LEGACY = JSON.stringify({
   filaments: [{ name: 'PLA', price: 20, density: 1.24 }],
-  printerUrl: 'ws://127.0.0.1:9999',
+  printerUrl: 'ws://192.168.1.103',
   history: [{ gcodeName: 'old.gcode', material: 'PLA', materialMm: 10, timeSec: 100, fromHistory: true, start: 1758000000 }],
 })
 
@@ -148,12 +148,16 @@ async function newPage(seed) {
 {
   const { ctx, page } = await newPage(SEED_LEGACY)
   const ev = c => page.evaluate(`(${c})`)
-  await page.waitForFunction(() => !!document.querySelector('#printer-chip .nm'), null, { timeout: 8000 })
+  await page.waitForFunction(() => {
+    const s = JSON.parse(localStorage.getItem('printdock.v1') || '{}')
+    return s.printers && s.printers.length === 1 && s.printers[0].url.endsWith(':9999')
+  }, null, { timeout: 8000 })
   const st = await ev(`JSON.parse(localStorage.getItem('printdock.v1'))`)
-  check('legacy printerUrl migrated to printers[]', Array.isArray(st.printers) && st.printers.length === 1 && st.printers[0].url === 'ws://127.0.0.1:9999')
+  check('legacy printerUrl migrated to printers[]', Array.isArray(st.printers) && st.printers.length === 1 && st.printers[0].url === 'ws://192.168.1.103:9999')
+  check('portless address self-healed to :9999', st.printers[0].url.endsWith(':9999'))
   check('migrated printer is active', st.activePrinterId === st.printers[0].id)
   check('existing rows stamped with the legacy printer', st.history.length === 1 && st.history[0].printer === st.printers[0].id)
-  check('printerUrl mirror kept (downgrade-safe)', st.printerUrl === 'ws://127.0.0.1:9999')
+  check('printerUrl mirror self-healed too', st.printerUrl === 'ws://192.168.1.103:9999')
   await ctx.close()
 }
 
