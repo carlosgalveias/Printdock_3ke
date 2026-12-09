@@ -119,11 +119,16 @@ function normalizeRow(j) {
 }
 
 function blobToDataUrl(b) {
+  // The Neo's Moonraker sends Content-Type TWICE (Content-Type + content-type);
+  // the browser merges them into "image/png, image/png" and FileReader then
+  // produces an INVALID data URL ("data:image/png, image/png;base64,…") that
+  // renders as a broken image. Keep only the first MIME token.
+  const mime = (b.type || '').split(',')[0].trim() || 'image/png'
   return new Promise((res, rej) => {
     const r = new FileReader()
     r.onload = () => res(r.result)
     r.onerror = rej
-    r.readAsDataURL(b)
+    r.readAsDataURL(mime === b.type ? b : new Blob([b], { type: mime }))
   })
 }
 

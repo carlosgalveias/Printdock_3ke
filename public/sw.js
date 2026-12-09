@@ -1,4 +1,4 @@
-const CACHE = 'printdock-v1'
+const CACHE = 'printdock-__SW_BUILD__'
 const STABLE = ['./', 'index.html', 'manifest.json', 'icon-192.png', 'icon-512.png']
 self.addEventListener('install', e => e.waitUntil((async () => {
   const cache = await caches.open(CACHE)

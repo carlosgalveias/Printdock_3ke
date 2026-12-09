@@ -72,6 +72,12 @@ function _wsUrl(u) {
 
 // Real thumbnail byte-URL for one gcode, via server.files.metadata (this
 // Creality fork has no verbose get_info). relative_path is relative to the
+// Liveness that counts only a REAL JSON-RPC answer (socket-open is not enough:
+// the Neo's Moonraker handshakes any /websocket connection).
+export function probe(wsUrl, timeout = 2500) {
+  return rpc(wsUrl, 'printer.info', {}, timeout)
+}
+
 // gcode's PARENT dir (e.g. ".thumbs/NAME-300x300.png"); bytes are served at
 // /server/files/gcodes/<parent>/<relative_path> with CORS *. Biggest thumb,
 // preferring >=128px. Returns null when the file carries no thumbnails.

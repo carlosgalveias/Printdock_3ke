@@ -54,7 +54,11 @@ const REUSE_MS = 30000           // trust a good proto for 30s
 
 function _probeOk(proto, printerUrl) {
   const target = proto === 'moonraker' ? moonrakerUrl(printerUrl) : stockUrl(printerUrl)
-  return _stockProbe(target, PROBE_MS)
+  if (proto !== 'moonraker') return _stockProbe(target, PROBE_MS)
+  // Moonraker must actually ANSWER JSON-RPC, not just open a socket: the Neo's
+  // Moonraker handshakes /websocket with 101, so a bare socket-open would
+  // mislabel it and the stock file-list would then time out.
+  return MR.probe(target).catch(() => false)
 }
 
 // Resolve the protocol for the current URL.
