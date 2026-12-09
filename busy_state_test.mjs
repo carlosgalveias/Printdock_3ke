@@ -65,18 +65,20 @@ async function runScenario(printFileName) {
   })
   page.on('dialog', async d => { if (d.type() === 'confirm') await d.accept() })
   await page.goto(BASE + '/index.html?pn=' + encodeURIComponent(printFileName), { waitUntil: 'load', timeout: 20000 })
-  // Wait until the status card shows the PRINTING view.
+  // Wait until the fleet card shows PRINTING, then expand it for the detail view.
+  await page.waitForFunction(() => document.querySelector('.pstat-card.printing'), null, { timeout: 12000 })
+  await page.evaluate(() => document.querySelector('.pstat-card.printing').click())
   await page.waitForFunction(() => {
     const img = document.querySelector('.status-img')
-    const st = document.querySelector('.status-state')
+    const st = document.querySelector('.pstat-state')
     return img && img.getAttribute('src') && st && st.classList.contains('printing')
   }, null, { timeout: 12000 })
 
   const result = await page.evaluate(() => {
     const img = document.querySelector('.status-img')
-    const badge = document.querySelector('.status-badge')
-    const st = document.querySelector('.status-state')
-    const pill = document.getElementById('net-pill')
+    const dot = document.querySelector('.pstat-card .fdot')
+    const st = document.querySelector('.pstat-state')
+    const chip = document.querySelector('#printer-chip .dot')
     const statRows = {}
     document.querySelectorAll('.stat').forEach(rw => {
       const k = (rw.querySelector('.k') && rw.querySelector('.k').textContent || '').trim().replace(/\s+/g, ' ')
@@ -85,9 +87,9 @@ async function runScenario(printFileName) {
     })
     return {
       imgSrc: img ? img.getAttribute('src') : '',
-      badgeClass: badge ? badge.className : '',
+      dotClass: dot ? dot.className : '',
       stateClass: st ? st.className : '',
-      pillClass: pill ? pill.className : '',
+      chipClass: chip ? chip.className : '',
       wslog: (window.__wslog || []).length,
       nozzle: statRows['nozzle'], bed: statRows['bed'], fans: statRows['part fan'],
     }
@@ -109,8 +111,8 @@ const A = await runScenario('match.gcode')
 check('A: status img comes from LOCAL STORAGE (data:)', A.imgSrc.startsWith('data:'))
 check('A: img matches the gcode NAME (match.gcode thumb), not the last row', A.imgSrc === THUMB_B)
 check('A: poll actually fired (WS send seen)', A.wslog > 0)
-check('A: pill is red while printing (printing class)', /printing/.test(A.pillClass))
-check('A: badge is red (bad)', /bad/.test(A.badgeClass))
+check('A: chip dot shows printing while busy', /print/.test(A.chipClass))
+check('A: card dot shows printing (warn)', /print/.test(A.dotClass))
 check('A: nozzle temp rounded (no decimals)', A.nozzle && /^\d+ °C$/.test(A.nozzle) && !/\.\d/.test(A.nozzle))
 check('A: bed temp rounded (no decimals)', A.bed && /^\d+ °C$/.test(A.bed) && !/\.\d/.test(A.bed))
 check('A: part fan from modelFanPct (89%)', A.fans === '89%')

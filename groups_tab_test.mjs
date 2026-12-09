@@ -48,6 +48,23 @@ await page.route('**/*', async r => {
   await r.continue()
 })
 await page.addInitScript(s => { localStorage.setItem('printdock.v1', s) }, JSON.stringify(SEED))
+// Fake WS so the fleet poll answers (state 0 = idle): play buttons unlock,
+// exactly like on a reachable printer (the print-confirm regression needs them).
+await page.addInitScript(() => {
+  class FakeWS {
+    constructor(url) { this.url = url; this.readyState = 1; this.__t = setTimeout(() => { try { this.onopen && this.onopen() } catch (e) {} }, 5) }
+    send(msg) {
+      try {
+        const m = JSON.parse(msg)
+        if (m && m.method === 'get' && m.params && m.params.ReqPrinterPara) {
+          setTimeout(() => { this.onmessage && this.onmessage({ data: JSON.stringify({ ok: true, state: 0, printProgress: 0, nozzleTemp: '23', bedTemp0: '23' }) }) }, 30)
+        }
+      } catch (e) {}
+    }
+    close() { try { clearTimeout(this.__t); this.readyState = 3 } catch (e) {} }
+  }
+  window.WebSocket = FakeWS
+})
 
 // New-group prompt answers: 1st -> 'NewGrp'; confirm() calls are counted
 // (the group play-button regression check asserts one fired).
@@ -172,6 +189,8 @@ check('back to groups still shows 1', (await ev(aggNames)).length === 1)
 // (play/mat/qty/del/3D) were bound inside group cards.
 await ev(`document.querySelector('#jobs-grp .agg-toggle').click()`)  // expand
 await page.waitForTimeout(250)
+// wait until the fleet poll unlocked the play button inside the group
+await page.waitForFunction(() => { const b = document.querySelector('#jobs-grp .agg-body.open .job-playbtn'); return b && !b.disabled }, null, { timeout: 10000 })
 const confirmBefore = confirmCalls
 await ev(`document.querySelector('#jobs-grp .agg-body.open .job-playbtn').click()`)
 await page.waitForTimeout(400)

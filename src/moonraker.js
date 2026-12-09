@@ -121,6 +121,7 @@ function normalizeStatus(st) {
   return {
     state,
     printState: pstate,
+    hostname: (unwrap(st.webhooks) || {}).hostname || '',
     printFileName: ps.filename || '',
     printProgress: Math.round((sd.progress != null ? sd.progress : 0) * 100),
     nozzleTemp: ex.temperature != null ? +ex.temperature : null,

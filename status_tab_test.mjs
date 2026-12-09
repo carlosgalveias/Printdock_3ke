@@ -132,21 +132,23 @@ await page.evaluate(() => { window.__print_sent.length = 0 })
 const g1Btn = await page.$('#jobs-g .job-playbtn[data-nm="g1.gcode"]')
 check('g1.gcode play button present', !!g1Btn)
 if (g1Btn) {
+  // the play button unlocks once the first fleet poll answers (fake WS)
+  await page.waitForFunction(() => { const b = document.querySelector('#jobs-g .job-playbtn[data-nm="g1.gcode"]'); return b && !b.disabled }, null, { timeout: 10000 })
   await g1Btn.click()
   await page.waitForFunction(() => window.__print_sent.length >= 1, null, { timeout: 6000 })
   const sent = await ev(`window.__print_sent[0]`)
   check('g1 play sent printprt:gcode/g1.gcode', typeof sent === 'string' && sent.startsWith('printprt:gcode/g1.gcode'))
 }
 
-// ---------- status tab: no dropdown, idle hint present ----------
+// ---------- status tab: fleet card, not printing ----------
 // The play click schedules a re-poll (~1.5s); by now the fake WS has
-// answered with state:4 so the Status card has flipped to idle.
-await page.waitForFunction('!!document.querySelector(".status-idle-hint")', null, { timeout: 12000 })
+// answered with state:4 so the Status card has flipped out of printing.
+await page.waitForFunction('!!document.querySelector(".pstat-card")', null, { timeout: 12000 })
 await setTab('status')
 const noDropdown = await ev(`!document.getElementById('status-pick') && !document.getElementById('btn-print')`)
 check('status card: dropdown removed', !!noDropdown)
-const idleHint = await ev(`!!document.querySelector('.status-idle-hint')`)
-check('status card: idle hint present (print from rows)', idleHint)
+const notPrinting = await ev(`!!document.querySelector('.pstat-card') && !document.querySelector('.pstat-card.printing')`)
+check('status card: printer card shown, not printing', notPrinting)
 
 // ---------- screenshot of the new gcode card layout ----------
 await setTab('gcode')

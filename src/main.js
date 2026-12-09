@@ -12,7 +12,8 @@ import { openViewer3d } from './viewer3d.js'
 
 const app = document.getElementById('app')
 let state = load()
-setPrinterUrl(state.printerUrl)
+// (multi-printer mirror + migration toast run at the bottom, just before render —
+// the fleet helpers are const arrows and not initialized this early)
 
 // ---------- helpers ----------
 const el = (tag, cls, html) => {
@@ -60,13 +61,56 @@ function persist() { save(state) }
 // skipped keys already in state.history. Importing History first therefore
 // claimed the row, the gcode import skipped it, and the Gcode tab stayed
 // empty — you could never sync from gcode after syncing history.
-const jobKey = j => j.gcodeName
+const jobKey = j => (j.printer || 'p-legacy') + '::' + j.gcodeName
+
+// ---------- printers (multi-printer fleet) ----------
+// Printers are referenced EVERYWHERE by immutable id; names are display-only
+// and freely renamable. state.printerUrl is kept as a mirror of the ACTIVE
+// printer's url so older code paths (and a downgrade) keep working.
+const livePrinters = () => state.printers.filter(p => !p.removed)
+const printerById = id => state.printers.find(p => p.id === id) || null
+function activePrinter() {
+  return printerById(state.activePrinterId) || livePrinters()[0] || null
+}
+function syncPrinterUrl() {
+  const a = activePrinter()
+  state.printerUrl = a ? a.url : ''
+  state.printerBase = state.printerUrl ? baseFromWs(state.printerUrl) : ''
+  setPrinterUrl(state.printerUrl)
+}
+function setActivePrinter(id) {
+  if (!printerById(id) || state.activePrinterId === id) return
+  state.activePrinterId = id
+  syncPrinterUrl()
+  persist()
+  renderHeader()
+  renderVisible()
+  refreshStatusNow()
+}
+// Auto-name a fresh printer from what it reports (KE hostname / Moonraker info).
+function autoNamePrinter(pr) {
+  const s = fleetStatus(pr.id)
+  const host = s && (s.hostname || s.model)
+  if (!host || pr.name !== 'New printer') return
+  pr.name = String(host).replace(/[-_][0-9A-Fa-f]{3,}$/, '') || pr.name
+}
+function printerNameOf(id) { const p = printerById(id); return p ? p.name : 'printer' }
+// stable badge color per printer id
+function prColorIdx(id) { let h = 0; for (const c of String(id)) h = (h * 31 + c.charCodeAt(0)) % 997; return h % 6 }
+// find a row by origin printer + filename (two printers can hold the same name)
+function findRow(prId, nm) {
+  return state.history.find(h => h.gcodeName === nm && (h.printer || 'p-legacy') === prId)
+    || state.history.find(h => h.gcodeName === nm) || null
+}
 
 // Rows persisted by older builds carry only `source`. Translate once so
-// existing localStorage rows keep their tab placement.
+// existing localStorage rows keep their tab placement. Rows from the
+// single-printer era get the active printer as a safety net (the load-time
+// migration already stamped them).
 function normalizeRow(j) {
   if (j.fromFile == null) j.fromFile = j.source === 'file' ? true : false
   if (j.fromHistory == null) j.fromHistory = j.source === 'file' ? false : true
+  if (!j.printer) j.printer = state.activePrinterId || 'p-legacy'
   return j
 }
 
@@ -81,9 +125,11 @@ function blobToDataUrl(b) {
 
 // ---------- tabs ----------
 let activeTab = 'status'
-// which rows show in the current jobs tab, by membership flag
+// which rows show in the current jobs tab, by membership flag + printer filter
+let rowFilter = 'all'   // 'all' or a printer id
 const rowsFor = tab => state.history.map(normalizeRow).map((j, i) => ({ j, i }))
   .filter(({ j }) => tab === 'gcode' ? !!j.fromFile : !!j.fromHistory)
+  .filter(({ j }) => rowFilter === 'all' || j.printer === rowFilter)
 
 function setTab(name) {
   activeTab = name
@@ -187,23 +233,41 @@ function renderJobsInto(boxId, tabName) {
   const isGcode = tabName === 'gcode'
   const box = document.getElementById(boxId)
   const rows = rowsFor(tabName)
+  const chips = printerFilterChips()
 
   if (!rows.length) {
-    box.innerHTML = `<div class="card empty">
+    box.innerHTML = `${chips}<div class="card empty">
       ${isGcode
         ? '<p>No gcode files imported yet.</p><p><b>Import ALL gcode files</b> pulls the <b>entire SD library</b> — every gcode with its time + filament mm — into this tab.</p>'
         : '<p>No measured prints imported yet.</p><p><b>Import (last 50)</b> pulls the measured recent prints into this tab.</p>'}
     </div>`
+    bindFilterChips(box)
     return
   }
 
   // aggregated panel moved to the Groups tab (renderGroups)
   box.innerHTML = `
+    ${chips}
     <div class="summarize">
       ${rows.map(({ j, i }) => summarizeJob(j, i, isGcode)).join('')}
     </div>`
 
   bindRowEditors(rows, box)
+  bindFilterChips(box)
+}
+
+// One-tap printer filter above History/Gcode once there are 2+ printers.
+// Default All: Groups and the cost calc span printers, so the list stays
+// merged — the chips are a view, not a partition.
+function printerFilterChips() {
+  if (livePrinters().length < 2) return ''
+  const mk = (id, label) => `<button class="pr-chip-f${rowFilter === id ? ' on' : ''}" data-f="${id}">${label}</button>`
+  return `<div class="pr-filter">${mk('all', 'All')}${livePrinters().map(p => mk(p.id, p.name)).join('')}</div>`
+}
+function bindFilterChips(box) {
+  box.querySelectorAll('.pr-chip-f').forEach(b => {
+    b.onclick = () => { rowFilter = b.dataset.f; renderVisible() }
+  })
 }
 
 // render the ACTIVE jobs tab (history or gcode)
@@ -323,14 +387,14 @@ function bindRowEditors(rows, box) {
   q('.job-del').forEach(b => {
     b.onclick = () => {
       const nm = b.dataset.nm
-      const j = state.history.find(h => h.gcodeName === nm)
+      const j = findRow(b.dataset.pr, nm)
       if (j) openDeleteDialog([j])
     }
   })
   // thumbnail = the 3D trigger (the separate 3D button is gone; tap the image).
   q('.job-img').forEach(box => {
     box.onclick = () => {
-      const j = state.history.find(hh => hh.gcodeName === box.dataset.nm)
+      const j = findRow(box.dataset.pr, box.dataset.nm)
       if (j) open3d(j, box)
     }
   })
@@ -341,13 +405,15 @@ function bindRowEditors(rows, box) {
       updateSelUI(rows)
     }
   })
-  // play button = send this item to the printer (a REAL print)
+  // play button = send this item to its ORIGIN printer (a REAL print).
+  // Disabled buttons never fire; the title already names the asleep printer.
   q('.job-playbtn').forEach(b => {
     b.onclick = () => {
-      if (statusPrinting) return   // busy — can't start another print
-      const nm = b.dataset.nm
-      const j = state.history.find(h => h.gcodeName === nm)
-      if (j) sendToPrinter([j])
+      const j = findRow(b.dataset.pr, b.dataset.nm)
+      if (!j) return
+      if (!fleetOk(j.printer)) { toast(`${printerNameOf(j.printer)} is asleep — wake its screen to print.`, false); return }
+      if (isPrinting(j.printer)) { toast(`${printerNameOf(j.printer)} is busy — a print is running.`, false); return }
+      sendToPrinter([j])
     }
   })
 }
@@ -363,17 +429,27 @@ function summarizeJob(j, idx, isGcode) {
   const gOpts = names.map(n => `<option value="${n}" ${j.group === n ? 'selected' : ''}>${n}</option>`).join('')
   const checked = sel.has(j.gcodeName)
   const nm = j.gcodeName
+  // origin printer drives the play button: a row can only be printed/deleted
+  // from the printer it came from, and only while that printer is awake.
+  const origin = j.printer || state.activePrinterId
+  const originOk = fleetOk(origin), originBusy = isPrinting(origin)
+  const playDis = !originOk || originBusy
+  const playTitle = originBusy ? printerNameOf(origin) + ' is busy'
+    : !originOk ? printerNameOf(origin) + ' is asleep — wake its screen'
+    : 'Send to printer'
+  const multi = livePrinters().length > 1
+  const badge = multi ? `<span class="pr-badge prb-${prColorIdx(origin)}" title="From ${printerNameOf(origin)}">${printerNameOf(origin)}</span>` : ''
   return `
   <div class="job ${f ? '' : 'nofil'}">
     <div class="job-left">
-      <div class="job-img" data-nm="${nm}" title="Tap for 3D">${img}</div>
+      <div class="job-img" data-nm="${nm}" data-pr="${origin}" title="Tap for 3D">${img}</div>
       <div class="job-actions">
         ${isGcode ? `<input type="checkbox" class="sel-box" data-nm="${nm}" ${checked ? 'checked' : ''} title="Select for delete">` : ''}
-        <button class="job-playbtn" data-nm="${nm}" title="${statusPrinting ? 'Printer is busy' : 'Send to printer'}" ${statusPrinting ? 'disabled' : ''}>▶</button>
+        <button class="job-playbtn" data-nm="${nm}" data-pr="${origin}" title="${playTitle}" ${playDis ? 'disabled' : ''}>▶</button>
       </div>
     </div>
     <div class="job-meta">
-      <div class="job-name" title="${nm}">${nm}</div>
+      <div class="job-name">${badge}<span class="job-nmtxt" title="${nm}">${nm}</span></div>
       <div class="job-sub">${fmtDate(j.start)} · ${fmtDur(j.timeSec)} · ${fmtMm(j.materialMm)}</div>
       <div class="job-matrow">
         <label class="jcell" title="Material override">
@@ -453,92 +529,129 @@ function bindGroupCards(box) {
   })
 }
 
-// ---------- status tab ----------
-// Live print state, polled from the printer exactly the way its own web UI
-// does: method:"get" ReqPrinterPara:1 (see fetchStatus). The `state` field is
-// the firmware's enum (from the KE web UI's statusArr):
+// ---------- status tab (fleet) ----------
+// Live print state for EVERY printer, polled the way each printer's own web UI
+// does (fetchStatus auto-routes: Creality WS :9999 stock or Moonraker :7125).
+// The firmware `state` enum (from the KE web UI's statusArr):
 //   0 stopped · 1 Printing · 2 complete · 3 failed · 4 aborted · 5 paused
-// So  state===1  is printing, anything else (reachable) is idle, and an
-// unreachable socket is "Not connected." The image is the current print
-// (current_print_image.png); temps/fans/elapsed/time-to-finish come straight
-// off the same state push. When idle the card also offers printing from a
-// gcode file or a group item (a REAL print — confirmed before sending).
-let status = null          // last ReqPrinterPara state (or null)
-let statusPrinting = false
-let statusUpdatedAt = 0
-let statusPick = ''        // 'name' = a gcode row, or 'group:NAME'
-let statusPolling = false
+// These printers DROP Wi-Fi when their screen sleeps, so "no answer" is the
+// normal resting state — shown as neutral gray "Asleep", never red. Red is
+// reserved for a reachable printer reporting failed/aborted.
+// fleetMap: printer id -> { status, ok, at (last seen ok), fails, nextTry }
+const fleetMap = new Map()
+window.__fleet = fleetMap   // debug hook (console: __fleet)
+let expandedPrinter = ''     // status card expanded inline (accordion)
 const STATE_LABEL = { 0: 'stopped', 1: 'Printing', 2: 'printing complete', 3: 'failed', 4: 'aborted', 5: 'paused' }
 
-function statusStateText() {
-  if (!statusPrinting) return 'idle'
-  const n = Number(status && status.state)
+function fleetStatus(id) { const e = fleetMap.get(id); return e && e.ok ? e.status : null }
+function fleetOk(id) { const e = fleetMap.get(id); return !!(e && e.ok) }
+function fleetAt(id) { const e = fleetMap.get(id); return e && e.ok ? e.at : 0 }
+function isPrinting(id) { const s = fleetStatus(id); return !!(s && s.state === 1) }
+function statusStateText(id) {
+  const s = fleetStatus(id)
+  if (!s) return 'Asleep'
+  const n = Number(s.state)
   return STATE_LABEL[n] != null ? STATE_LABEL[n] : 'Printing'
+}
+function seenAgo(at) {
+  if (!at) return 'never seen'
+  const m = Math.round((Date.now() - at) / 60000)
+  if (m < 1) return 'seen just now'
+  if (m < 60) return `seen ${m}m ago`
+  return `seen ${Math.round(m / 60)}h ago`
 }
 
 function renderStatus() {
-  renderStatus_()
+  const box = document.getElementById('status')
+  if (!box) return
+  const prs = livePrinters()
+  if (!prs.length) {
+    box.innerHTML = `<div class="card empty"><p>No printers yet.</p>
+      <p>Open <b>⚙ Settings → Printers</b> and add one by its IP.</p></div>`
+    return
+  }
+  const allAsleep = prs.every(p => !fleetOk(p.id))
+  box.innerHTML = `
+    ${allAsleep ? `<div class="fleet-banner">No printers reachable — these printers sleep with their screen. Wake one, then tap its card.</div>` : ''}
+    <div class="status-grid">${prs.map(printerCardHtml).join('')}</div>`
+  box.querySelectorAll('.pstat-card').forEach(c => {
+    c.onclick = () => {
+      const id = c.dataset.pr
+      if (!fleetOk(id)) { pollPrinter(printerById(id)).then(afterPoll); return }
+      expandedPrinter = expandedPrinter === id ? '' : id
+      renderStatus()
+    }
+  })
 }
 function fv(v){
   if (v == null) return '—'
   const nn = +v
   return (Math.round(nn * 100) / 100) + '%'
 }
-function renderStatus_() {
-  statusPrinting = !!(status && status.state === 1)
-  const box = document.getElementById('status')
-  if (!box) return
-  // "Not connected" until the live poll returns an ok (statusUpdatedAt is
-  // only set on a successful ReqPrinterPara). While it's loading, show a
-  // pulse; on failure the pill is bad + this card says Not connected.
-  if (!statusUpdatedAt || !status) {
-    box.innerHTML = `<div class="card status-card notconn"><div class="status-head">
-      <span class="status-badge bad"></span><span class="status-state notconn">Not connected.</span></div>
-      <p class="hint">The printer's socket (${escAttr(state.printerUrl || '')}) won't open. On the printer's LAN it shows live — tap the pill up top to re-check.</p></div>`
-    return
+function tempChip(k, v) {
+  return `<span class="tchip"><b>${k}</b> ${v != null ? Math.round(+v) : '—'}°</span>`
+}
+function printerCardHtml(pr) {
+  const ok = fleetOk(pr.id)
+  const s = fleetStatus(pr.id)
+  const printing = ok && !!s && s.state === 1
+  const errored = ok && !!s && (s.state === 3 || s.state === 4)
+  const expanded = expandedPrinter === pr.id
+  const dotCls = !ok ? 'asleep' : errored ? 'err' : printing ? 'print' : 'ok'
+  const stateWord = !ok ? 'Asleep' : (s ? statusStateText(pr.id) : 'Idle')
+  if (!ok) {
+    return `<div class="pstat-card asleep" data-pr="${pr.id}" title="Tap to retry">
+      <div class="pstat-head"><span class="fdot ${dotCls}"></span><span class="pstat-name">${pr.name}</span></div>
+      <div class="pstat-state asleep">💤 Asleep</div>
+      <div class="pstat-seen">${seenAgo(fleetAt(pr.id))} · tap to retry</div>
+    </div>`
   }
-  const s = status || {}
-  const printing = statusPrinting
+  if (!s) {
+    // reachable but status not reported (protocol answered the socket only)
+    return `<div class="pstat-card idle" data-pr="${pr.id}">
+      <div class="pstat-head"><span class="fdot ${dotCls}"></span><span class="pstat-name">${pr.name}</span></div>
+      <div class="pstat-state idle">Idle</div>
+      <div class="pstat-seen">reachable · live status not reported</div>
+    </div>`
+  }
+  const prog = Math.round(Math.min(100, Math.max(0, Number(s.printProgress) || 0)))
   const pname = (s.printFileName || '').split('/').pop() || ''
-  // The current-print image comes from LOCAL STORAGE (each gcode's thumbnail is
-  // stored as a data: URL — no network fetch, so it always shows, even in the
-  // APK where http:// images get blocked as mixed content). Match the printing
-  // gcode name against the history list; if it doesn't match, fall back to the
-  // most recent history entry (the last one printed).
+  if (!expanded) {
+    return `<div class="pstat-card ${printing ? 'printing' : 'idle'}${errored ? ' errored' : ''}" data-pr="${pr.id}" title="Tap for detail">
+      <div class="pstat-head"><span class="fdot ${dotCls}"></span><span class="pstat-name">${pr.name}</span></div>
+      <div class="pstat-state ${printing ? 'printing' : errored ? 'err' : 'idle'}">${stateWord}</div>
+      ${printing ? `<div class="stat-progress"><i style="width:${prog}%"></i></div>
+        <div class="pstat-prog">${prog}% · ${fmtClock(+s.printLeftTime || 0)} left</div>` : ''}
+      <div class="pstat-temps">${tempChip('🔥', s.nozzleTemp)}${tempChip('▦', s.bedTemp0)}</div>
+    </div>`
+  }
+  // expanded: full detail for this printer (filename, image, all stats)
   let printImg = null
   if (pname) {
-    const row = state.history.find(h => h.gcodeName === pname) ||
-      state.history.find(h => (h.filename || '').split('/').pop() === pname)
+    const row = state.history.find(h => h.printer === pr.id && (h.gcodeName === pname || (h.filename || '').split('/').pop() === pname))
     if (row && row.thumb) printImg = row.thumb
   }
   if (!printImg) {
-    // Fallback: the most-recently printed row (max `start`), i.e. the last one.
-    const last = state.history.slice().sort((a, b) => (a.start || 0) - (b.start || 0)).pop()
+    // Fallback: this printer's most-recently printed row (max `start`).
+    const last = state.history.filter(h => h.printer === pr.id).sort((a, b) => (a.start || 0) - (b.start || 0)).pop()
     if (last && last.thumb) printImg = last.thumb
   }
-  const prog = Math.round(Math.min(100, Math.max(0, Number(s.printProgress) || 0)))
-  box.innerHTML = `
-    <div class="card status-card ${printing ? 'printing' : 'idle'}">
-      <div class="status-head">
-        <span class="status-badge ${printing ? 'bad' : 'busy'}"></span>
-        <span class="status-state ${printing ? 'printing' : 'idle'}">${printing ? STATE_LABEL[1] || 'Printing' : 'idle'}</span>
-        <span class="status-updated">· updated ${new Date(statusUpdatedAt).toLocaleTimeString()}</span>
-      </div>
-      ${printing && printImg ? `<img class="status-img" src="${printImg}" alt="current print">` : ''}
-      ${printing ? `<div class="status-name" title="${pname}">${pname || '…'}</div>` : ''}
-      ${printing ? `<div class="stat-progress"><i style="width:${prog}%"></i></div>` : ''}
-      ${printing ? `<div class="stat-rows">
-        <div class="stat"><div class="k">time</div><div class="v">${prog}%</div></div>
-        <div class="stat"><div class="k">nozzle</div><div class="v">${s.nozzleTemp != null ? Math.round(+s.nozzleTemp) : '—'} °C</div></div>
-        <div class="stat"><div class="k">bed</div><div class="v">${s.bedTemp0 != null ? Math.round(+s.bedTemp0) : '—'} °C</div></div>
-        <div class="stat"><div class="k">part fan</div><div class="v">${fv(s.modelFanPct)}</div></div>
+  return `<div class="pstat-card expanded ${printing ? 'printing' : 'idle'}" data-pr="${pr.id}">
+    <div class="pstat-head"><span class="fdot ${dotCls}"></span><span class="pstat-name">${pr.name}</span>
+      <span class="pstat-caret">▾</span></div>
+    <div class="pstat-state ${printing ? 'printing' : errored ? 'err' : 'idle'}">${stateWord}${pname ? ` — ${pname}` : ''}</div>
+    ${printing && printImg ? `<img class="status-img" src="${printImg}" alt="current print">` : ''}
+    ${printing ? `<div class="stat-progress"><i style="width:${prog}%"></i></div>` : ''}
+    <div class="stat-rows">
+      ${printing ? `<div class="stat"><div class="k">time</div><div class="v">${prog}%</div></div>` : ''}
+      <div class="stat"><div class="k">nozzle</div><div class="v">${s.nozzleTemp != null ? Math.round(+s.nozzleTemp) : '—'} °C</div></div>
+      <div class="stat"><div class="k">bed</div><div class="v">${s.bedTemp0 != null ? Math.round(+s.bedTemp0) : '—'} °C</div></div>
+      ${printing ? `<div class="stat"><div class="k">part fan</div><div class="v">${fv(s.modelFanPct)}</div></div>
         <div class="stat"><div class="k">elapsed</div><div class="v">${fmtClock(+s.printJobTime || 0)}</div></div>
-        <div class="stat"><div class="k">time to finish</div><div class="v">${fmtClock(+s.printLeftTime || 0)}</div></div>
-      </div>` : ''}
-      ${printing ? '' : `<div class="status-idle-hint">
-        Printer is idle. Hit <b>▶</b> on a Gcode or History item to send it to the printer.
-      </div>`}
-    </div>`
+        <div class="stat"><div class="k">time to finish</div><div class="v">${fmtClock(+s.printLeftTime || 0)}</div></div>` : ''}
+    </div>
+    <div class="pstat-foot">${pr.url ? escAttr(pr.url) : 'no address set'} · ${seenAgo(fleetAt(pr.id))}</div>
+  </div>`
 }
 
 // Send one (or more) item(s) to the printer — a REAL print. The play button on
@@ -553,49 +666,79 @@ async function sendToPrinter(targets, btn) {
     : `Start a REAL print of "${targets[0].gcodeName}"?`
   if (!confirm(confirmMsg)) return
   const t0 = targets[0]
-  try { await startPrint(state.printerUrl, t0.delPath || t0.filename) }
+  // print on the row's ORIGIN printer — a file lives on one machine's SD
+  const origin = printerById(t0.printer) || activePrinter()
+  if (!origin || !origin.url) { toast('No printer address for that item.', false); return }
+  try { await startPrint(origin.url, t0.delPath || t0.filename) }
   catch (e) { toast('Print start failed: ' + (e.message || e), false) }
-  // let the first print arm, then re-poll so the Status card flips to Printing
+  // let the print arm, then re-poll so the Status card flips to Printing
   setTimeout(() => {
     refreshStatusNow()
     if (btn) btn.disabled = false
   }, 1500)
 }
 
-// Re-poll the live state now (the 5s loop also keeps it fresh).
-async function refreshStatusNow() {
-  if (!state.printerUrl) { status = null; statusPrinting = false; printerReachable = false; syncImportButtons(); renderStatus(); return }
-  const t = ++statusPollToken
-  let ok = false
-  try {
-    const s = await fetchStatus(state.printerUrl)
-    if (t !== statusPollToken) return
-    status = s; statusUpdatedAt = Date.now(); ok = true
-  } catch (e) {
-    if (t !== statusPollToken) return
-    status = null; statusUpdatedAt = Date.now()
+// ---------- fleet polling ----------
+// Poll every printer on the same 5s beat, staggered ~400ms apart. A printer
+// that doesn't answer backs off exponentially (capped at 60s) — sleeping
+// printers must not cause a reconnect storm on the phone. All polling pauses
+// while the app is hidden and resumes with a burst on visibilitychange.
+async function pollPrinter(pr) {
+  if (!pr || !pr.url) return
+  let e = fleetMap.get(pr.id)
+  if (!e) { e = { ok: false, fails: 0, at: 0 }; fleetMap.set(pr.id, e) }
+  // 1) fast liveness probe (does the socket open?) — this is what gates
+  // Import/▶, so it must resolve in ms, never wait on a status timeout.
+  let alive = false
+  try { alive = await probePrinter(pr.url) } catch (err) { alive = false }
+  if (!alive) {
+    e.ok = false; e.status = null
+    e.fails = (e.fails || 0) + 1
+    e.nextTry = Date.now() + Math.min(60000, 5000 * Math.pow(2, Math.min(4, e.fails)))
+    return
   }
-  // the live poll is the authority on reachability while the tab is open —
-  // keep the pill + Import buttons in step with it
-  printerReachable = ok
-  syncImportButtons()
-  statusPrinting = !!(status && status.state === 1)
-  if (ok && statusPrinting) setPill('printing', '● printing', 'Printer is busy — a print is running.')
-  else if (ok) setPill('ok', '● printer', 'Connected — live status, Import, 3D and delete-from-SD work.')
-  else setPill('bad', '○ printer', 'Printer not reachable — check you’re on its LAN.')
-  syncPlayButtons()
-  renderStatus()
+  const wasOk = e.ok
+  e.ok = true; e.fails = 0; e.at = Date.now()
+  if (!wasOk) afterPoll()   // just woke up: unlock buttons now
+  // 2) live status, best effort — a printer can answer the socket but not
+  // report status; that stays "awake, no data" rather than "asleep".
+  try {
+    const s = await fetchStatus(pr.url)
+    e.status = s; e.nextTry = Date.now() + 5000
+    const before = pr.name
+    autoNamePrinter(pr)
+    if (pr.name !== before) { persist(); renderHeader() }
+  } catch (err) {
+    e.status = null
+    e.nextTry = Date.now() + 5000
+  }
 }
-
-let statusPollToken = 0
+function afterPoll() {
+  syncImportButtons()
+  syncPlayButtons()
+  renderChip()
+  if (activeTab === 'status') renderStatus()
+}
+// Re-poll the ACTIVE printer right now (the fleet loop also keeps all fresh).
+async function refreshStatusNow() {
+  const a = activePrinter()
+  if (!a || !a.url) { afterPoll(); return }
+  await pollPrinter(a)
+  afterPoll()
+}
 function statusTick() {
-  if (!state.printerUrl) { status = null; statusPrinting = false; renderStatus(); syncPlayButtons(); return }
-  statusPolling = true
-  refreshStatusNow()
+  if (document.hidden) return
+  const now = Date.now()
+  livePrinters().forEach((pr, i) => {
+    const e = fleetMap.get(pr.id)
+    if (e && e.nextTry && now < e.nextTry) return
+    setTimeout(() => { pollPrinter(pr).then(afterPoll) }, i * 400)
+  })
 }
 function statusStartPolling() {
   if (window.__statusPoll) return
-  window.__statusPoll = setInterval(() => { statusTick() }, 5000)
+  window.__statusPoll = setInterval(statusTick, 5000)
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) statusTick() })
 }
 
 // ---------- delete (list only, or list + SD) ----------
@@ -629,14 +772,14 @@ function openDeleteDialog(jobs) {
 
   const doDelete = async (sd) => {
     close()
-    const names = new Set(jobs.map(j => j.gcodeName))
+    const keys = new Set(jobs.map(j => jobKey(normalizeRow(j))))
     // always remove from the list; "sd" additionally erases the files on the printer
-    state.history = state.history.filter(h => !names.has(h.gcodeName))
+    state.history = state.history.filter(h => !keys.has(jobKey(normalizeRow(h))))
     sel.clear()
     persist()
     renderVisible()
     updateSelUI(rowsFor(activeTab))
-    if (!sd) { toast(`Removed ${names.size} from the list (SD untouched).`); return }
+    if (!sd) { toast(`Removed ${keys.size} from the list (SD untouched).`); return }
 
     // SD erase, ONE FILE AT A TIME, verified.
     // The KE firmware gives no ack for deleteprt (probed: it only pushes
@@ -646,7 +789,8 @@ function openDeleteDialog(jobs) {
     const total = sdable.length
     const t0 = performance.now()
 
-    // 1) delete one by one (fresh socket each, ~250ms gap)
+    // 1) delete one by one (fresh socket each, ~250ms gap), each file on its
+    // ORIGIN printer — a group can span printers
     const delprog = el('div', 'toast ok')
     delprog.id = 'delprog'
     document.body.appendChild(delprog)
@@ -655,23 +799,33 @@ function openDeleteDialog(jobs) {
       const path = j.delPath || j.filename
       const nm = (j.gcodeName || path).split('/').pop()
       delprog.textContent = `Erasing ${i + 1}/${total}… ${nm}`
+      const pr = printerById(j.printer) || activePrinter()
       try {
-        await delGcode(state.printerUrl, path)
+        await delGcode(pr.url, path)
       } catch (e) { /* re-list below will tell the truth */ }
       await new Promise(r => setTimeout(r, 250)) // let the firmware settle
     }
     delprog.remove()
 
-    // 2) VERIFY: pull the SD file list and see who is really gone
+    // 2) VERIFY: pull each involved printer's file list and see who is really gone
     const stillThere = new Set()
-    let listed = null
-    try {
-      const { files } = await fetchLibrary(state.printerUrl, {})
-      listed = files
-    } catch (e) { listed = null }
-    if (listed) {
-      const present = new Set(listed.map(f => f.gcodeName))
-      for (const j of sdable) if (present.has(j.gcodeName)) stillThere.add(j.gcodeName)
+    const delGroups = new Map()
+    for (const j of sdable) {
+      const id = j.printer || state.activePrinterId
+      if (!delGroups.has(id)) delGroups.set(id, [])
+      delGroups.get(id).push(j)
+    }
+    for (const [id, list] of delGroups) {
+      const pr = printerById(id) || activePrinter()
+      let listed = null
+      try {
+        const { files } = await fetchLibrary(pr.url, {})
+        listed = files
+      } catch (e) { listed = null }
+      if (listed) {
+        const present = new Set(listed.map(f => f.gcodeName))
+        for (const j of list) if (present.has(j.gcodeName)) stillThere.add(j.gcodeName)
+      }
     }
 
     const secs = ((performance.now() - t0) / 1000).toFixed(0)
@@ -700,58 +854,99 @@ function openDeleteDialog(jobs) {
   }
 }
 
-// ---------- printer status pill ----------
-let probeToken = 0
-let printerReachable = false
+// ---------- printer chip (header) + import gating ----------
 let importing = false
-// The two Import buttons are gated on the live probe: off until the printer
-// socket opens, so a phone that can't reach the LAN can't tap a dead button.
-// While an import is running both stay off (no double-tap).
+// The two Import buttons are gated on the ACTIVE printer's live state: off
+// until its socket opens, so a phone that can't reach the LAN can't tap a
+// dead button. While an import is running both stay off (no double-tap).
 function syncImportButtons() {
   const b1 = document.getElementById('btn-import')
   const b2 = document.getElementById('btn-importall')
-  const enabled = printerReachable && !importing
+  const enabled = fleetOk(state.activePrinterId) && !importing
   if (b1) b1.disabled = !enabled
   if (b2) b2.disabled = !enabled
 }
-function setPill(cls, label, title) {
-  const p = document.getElementById('net-pill')
-  if (!p) return
-  p.className = 'net-pill ' + cls
-  p.textContent = label
-  p.title = title
+// The old reachability pill became the printer selector chip: the dot IS the
+// active printer's live state (green ok · orange printing · gray asleep).
+// Dots everywhere read fleetMap — one poll, one source of truth.
+function renderChip() {
+  const c = document.getElementById('printer-chip')
+  if (!c) return
+  const a = activePrinter()
+  const dot = c.querySelector('.dot'), nm = c.querySelector('.nm')
+  if (!a) { if (nm) nm.textContent = 'no printer'; if (dot) dot.className = 'dot asleep'; return }
+  const ok = fleetOk(a.id)
+  const cls = !ok ? 'asleep' : isPrinting(a.id) ? 'print' : 'ok'
+  if (dot) dot.className = 'dot ' + cls
+  if (nm) nm.textContent = a.name
+  c.title = ok ? (isPrinting(a.id) ? a.name + ' — printing' : a.name + ' — connected')
+    : a.name + ' — asleep. Tap to switch.'
 }
-// Busy (printing) disables every play button live; fresh renders read statusPrinting.
+function hostOfUrl(url) {
+  return String(url || '').replace(/^[a-z]+:\/\//i, '').replace(/:\d+.*$/, '')
+}
+function openPrinterSheet() {
+  const old = document.getElementById('pr-sheet')
+  if (old) { old.remove(); return }   // second tap closes
+  const overlay = el('div', 'pr-sheet on')
+  overlay.id = 'pr-sheet'
+  const rows = livePrinters().map(p => {
+    const ok = fleetOk(p.id)
+    const cls = !ok ? 'asleep' : isPrinting(p.id) ? 'print' : 'ok'
+    return `<button class="pr-sheet-row${p.id === state.activePrinterId ? ' on' : ''}" data-pid="${p.id}">
+      <span class="fdot ${cls}"></span>
+      <span class="pr-sheet-nm">${p.name}</span>
+      <span class="pr-sheet-ip">${p.url ? hostOfUrl(p.url) : 'no address'}</span>
+      ${p.id === state.activePrinterId ? '<span class="pr-sheet-check">✓</span>' : ''}
+    </button>`
+  }).join('')
+  overlay.innerHTML = `<div class="pr-sheet-card">
+    <div class="pr-sheet-head">Printers</div>
+    ${rows || '<p class="hint">No printers yet.</p>'}
+    <button class="pr-sheet-row add" id="pr-sheet-add">＋ Add printer</button>
+  </div>`
+  document.body.appendChild(overlay)
+  overlay.onclick = e => { if (e.target === overlay) overlay.remove() }
+  overlay.querySelectorAll('.pr-sheet-row[data-pid]').forEach(b => {
+    b.onclick = () => { overlay.remove(); setActivePrinter(b.dataset.pid) }
+  })
+  overlay.querySelector('#pr-sheet-add').onclick = () => { overlay.remove(); setTab('settings') }
+  statusTick()   // probe burst so the dots are fresh the moment the sheet opens
+}
+// legacy no-op: the pill element is gone (the chip replaced it)
+function setPill() {}
+// Play buttons track each row's ORIGIN printer: asleep or busy → off.
 function syncPlayButtons() {
   document.querySelectorAll('.job-playbtn').forEach(b => {
-    if (b.disabled === statusPrinting) return
-    b.disabled = statusPrinting
-    b.title = statusPrinting ? 'Printer is busy' : 'Send to printer'
+    const id = b.dataset.pr || state.activePrinterId
+    const dis = !fleetOk(id) || isPrinting(id)
+    if (b.disabled === dis) return
+    b.disabled = dis
+    b.title = isPrinting(id) ? printerNameOf(id) + ' is busy'
+      : !fleetOk(id) ? printerNameOf(id) + ' is asleep — wake its screen'
+      : 'Send to printer'
   })
 }
-async function refreshPrinterStatus() {
-  const url = state.printerUrl || ''
-  let ok = false
-  if (url) { try { ok = await probePrinter(url) } catch (e) { ok = false } }
-  const t = ++probeToken
-  if (t !== probeToken) return  // a newer probe (import) already resolved it
-  printerReachable = ok
-  syncImportButtons()
-  if (ok) setPill('ok', '● printer', 'Connected — Import, 3D and delete-from-SD work.')
-  else setPill('bad', '○ printer',
-    'Printer not reachable. On the printer\'s LAN (http://192.168.1.104:8099/) the green dot means the WebSocket opens — Import, 3D and delete-from-SD need it.')
-}
+// kept for older call sites (import guards): re-probe the active printer now
+function refreshPrinterStatus() { return refreshStatusNow() }
 
 // ---------- settings tab ----------
 function renderSettings() {
   const box = document.getElementById('settings')
   box.innerHTML = `
+    <div class="card printers-card">
+      <div class="row"><b>Printers</b> <span class="hint">(name · address)</span></div>
+      ${livePrinters().map(p => `
+        <div class="prow" data-pid="${p.id}">
+          <span class="fdot ${!fleetOk(p.id) ? 'asleep' : isPrinting(p.id) ? 'print' : 'ok'}" title="${fleetOk(p.id) ? 'online' : 'asleep / unreachable'}"></span>
+          <input class="p-name" data-pid="${p.id}" value="${escAttr(p.name)}" aria-label="Printer name">
+          <input class="p-url" data-pid="${p.id}" value="${escAttr(p.url)}" placeholder="192.168.1.103" aria-label="Printer address">
+          <button class="iconbtn p-del" data-pid="${p.id}" title="Remove printer">✕</button>
+        </div>`).join('') || '<div class="row"><span class="hint">No printers yet — add one below.</span></div>'}
+      <div class="row"><button id="add-printer" class="ghost">+ add printer</button></div>
+      <span class="hint">Tap the name up top to switch printers; imports and ▶ go to the selected one. Printers that don't answer show as asleep — that's normal when their screen is off; saving still works.</span>
+    </div>
     <div class="card">
-      <div class="row">
-        <label>Printer URL
-          <input id="s-printer" value="${state.printerUrl}">
-        </label>
-      </div>
       <div class="row">
         <button id="btn-getthumbs" class="primary">Get missing thumbnails (save locally)</button>
         <span class="hint" id="getthumbs-status">Fetches every missing printer thumbnail and stores it in this device (data URLs in local storage), so images show offline and anywhere. 404 prints just stay without an image.</span>
@@ -789,8 +984,52 @@ function renderSettings() {
     </div>`
 
   const bind = (selSel, key) => { const n = document.querySelector(selSel); n && (n.oninput = e => { state[key] = e.target.value; persist() }) }
-  bind('#s-printer', 'printerUrl')
-  document.querySelector('#s-printer').onchange = e => { setPrinterUrl(e.target.value) }
+  // ---- printer list: rename / re-address / remove / add ----
+  box.querySelectorAll('.p-name').forEach(inp => {
+    inp.onchange = () => {
+      const p = printerById(inp.dataset.pid); if (!p) return
+      p.name = inp.value.trim() || p.name
+      persist(); renderHeader(); renderSettings()
+    }
+  })
+  box.querySelectorAll('.p-url').forEach(inp => {
+    inp.onchange = async () => {
+      const p = printerById(inp.dataset.pid); if (!p) return
+      p.url = inp.value.trim()
+      if (p.id === state.activePrinterId) syncPrinterUrl()
+      persist()
+      await pollPrinter(p)          // warn-don't-block: saving never depends on it
+      renderChip(); renderStatus()
+      if (fleetOk(p.id)) {
+        autoNamePrinter(p); persist()
+        toast(`${p.name} is online.`)
+        renderSettings()
+      } else {
+        toast(`Couldn't reach ${p.url || '(empty)'} — saved anyway. It may just be asleep.`, false)
+      }
+    }
+  })
+  box.querySelectorAll('.p-del').forEach(b => {
+    b.onclick = () => {
+      const p = printerById(b.dataset.pid); if (!p) return
+      if (!confirm(`Remove ${p.name}?`)) return
+      // rows that came from this printer keep a tombstone so their badges and
+      // the filter chips still resolve; a printer nothing references is gone.
+      if (state.history.some(h => h.printer === p.id)) p.removed = true
+      else state.printers = state.printers.filter(x => x.id !== p.id)
+      if (state.activePrinterId === p.id) {
+        state.activePrinterId = (livePrinters()[0] || {}).id || ''
+        syncPrinterUrl()
+      }
+      fleetMap.delete(p.id)
+      persist(); renderSettings(); renderHeader(); renderVisible()
+      if (activeTab === 'status') renderStatus()
+    }
+  })
+  document.getElementById('add-printer').onclick = () => {
+    state.printers.push({ id: 'p' + Date.now().toString(36), name: 'New printer', url: '' })
+    persist(); renderSettings()
+  }
   bind('#s-kwh', 'pricePerKwh'); state.pricePerKwh = num(document.getElementById('s-kwh').value)
   bind('#s-w', 'powerWatts'); state.powerWatts = num(document.getElementById('s-w').value)
   // currency: flip the symbol app-wide (recalc every money view). Re-render
@@ -906,7 +1145,9 @@ async function open3d(j, btn) {
   title.textContent = j.gcodeName
   info.textContent = 'Opening… (downloading gcode from the printer)'
   m.classList.add('on')
-  const base = printerBaseNow()
+  // download the gcode from the row's ORIGIN printer
+  const _op = printerById(j.printer)
+  const base = (_op && _op.url) ? baseFromWs(_op.url) : printerBaseNow()
   try {
     const handle = await openViewer3d({ base, gcodePath: j.filename || j.gcodeName, gcodeName: j.gcodeName, el: scene, onStatus: t => { info.textContent = t } }, fetchGcode)
     viewerClose = handle.close
@@ -937,14 +1178,16 @@ let hydrating = false
 // simply stay thumbless (their <img> never renders). Returns rows saved.
 async function backfillThumbs() {
   if (hydrating) return 0
-  const base = state.printerBase || (state.printerUrl ? baseFromWs(state.printerUrl) : null)
-  if (!base) return 0
   const rows = state.history.filter(j => !j.thumb && j.thumbUrl && j.filename)
   if (!rows.length) return 0
   hydrating = true
   let saved = 0
   for (const j of rows) {
-    const b = await fetchThumbnail(base, j.filename)
+    // each row's thumbnail lives on its ORIGIN printer
+    const pr = printerById(j.printer || state.activePrinterId) || activePrinter()
+    const b0 = pr && pr.url ? baseFromWs(pr.url) : null
+    if (!b0) continue
+    const b = await fetchThumbnail(b0, j.filename)
     if (b) { j.thumb = await blobToDataUrl(b); saved++ }
   }
   hydrating = false
@@ -965,16 +1208,16 @@ async function hydrateJob(j, base) {
 async function importHistory() {
   const btn = document.getElementById('btn-import')
   const status = document.getElementById('import-status-h')
-  if (!printerReachable) {
-    toast('Printer not reachable — check you\'re on its LAN.', false)
+  const a = activePrinter()
+  if (!a || !fleetOk(a.id)) {
+    toast(`${a ? a.name : 'No printer'} not reachable — check you're on its LAN.`, false)
     refreshPrinterStatus()
     return
   }
-  probeToken = 0; setPill('busy', '… printer', 'Contacting the printer…')
   importing = true; syncImportButtons()
   btn.disabled = true
   try {
-    const { base, jobs } = await fetchHistory(state.printerUrl, {
+    const { base, jobs } = await fetchHistory(a.url, {
       onProgress: p => status.textContent = '… ' + p.step,
     })
     status.textContent = `got ${jobs.length} jobs — fetching thumbnails…`
@@ -987,6 +1230,7 @@ async function importHistory() {
     let added = 0
     for (const j of jobs) {
       normalizeRow(j).fromHistory = true
+      j.printer = a.id   // tag origin: same filename on two printers = two rows
       const k = jobKey(j)
       if (!byKey.has(k)) { byKey.set(k, j); added++ }
       else {
@@ -1014,6 +1258,7 @@ async function importHistory() {
     toast('Import failed: ' + (e.message || e), false)
   } finally {
     importing = false
+    syncImportButtons()
     // re-sync both Import buttons to the fresh reachability result
     refreshPrinterStatus()
   }
@@ -1022,16 +1267,16 @@ async function importHistory() {
 async function importAllGcodes() {
   const btn = document.getElementById('btn-importall')
   const status = document.getElementById('import-status-g')
-  if (!printerReachable) {
-    toast('Printer not reachable — check you\'re on its LAN.', false)
+  const ap = activePrinter()
+  if (!ap || !fleetOk(ap.id)) {
+    toast(`${ap ? ap.name : 'No printer'} not reachable — check you're on its LAN.`, false)
     refreshPrinterStatus()
     return
   }
-  probeToken = 0; setPill('busy', '… printer', 'Contacting the printer…')
   importing = true; syncImportButtons()
   btn.disabled = true
   try {
-    const { base, files } = await fetchLibrary(state.printerUrl, { onProgress: p => status.textContent = '… ' + p.step })
+    const { base, files } = await fetchLibrary(ap.url, { onProgress: p => status.textContent = '… ' + p.step })
     status.textContent = `got ${files.length} gcode files…`
     state.printerBase = base
     // A gcode file may ALREADY be a row because it was imported as history.
@@ -1043,6 +1288,7 @@ async function importAllGcodes() {
     let added = 0
     for (const j of files) {
       normalizeRow(j).fromFile = true
+      j.printer = ap.id   // tag origin: same filename on two printers = two rows
       const k = jobKey(j)
       const e = byKey.get(k)
       if (!e) { j.timeSec = j.timeSec || parseTimeName(j.gcodeName)
@@ -1070,6 +1316,7 @@ async function importAllGcodes() {
     toast('Import all failed: ' + (e.message || e), false)
   } finally {
     importing = false
+    syncImportButtons()
     // re-sync both Import buttons to the fresh reachability result
     refreshPrinterStatus()
   }
@@ -1085,11 +1332,15 @@ function render() {
           <h1>PrintDock 3KE</h1>
         </div>
         <div class="top-actions">
-          <span id="net-pill" class="net-pill" title="">…</span>
           <button id="btn-cog" class="cog" title="Settings" aria-label="Settings">
             <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><path d="M19.4 13.5c0-.32.02-.64-.02-.94l1.8-1.15c.15-.09.21-.25.18-.43a10 10 0 01-.32-.94.68.68 0 01-.15-.16l-2.12-.86a.66.66 0 01-.44-.1l-1.13-1.95a.62.62 0 01-.44-.27h-1.21a.62.62 0 01-.44-.14l-1.13-1.95a.6.6 0 01-.44-.27h-1.03a.62.62 0 01-.44.14l-1.13 1.95a.62.62 0 01-.44.14H9.02a.62.62 0 01-.44.14l-1.13-1.95a.6.6 0 01-.44-.14H6.02a.6.6 0 01-.44.14L4.45 7.98a.66.66 0 01-.44.1L1.89 8.94c-.15.09-.21.25-.18.43l.02.03a10 10 0 01.32.94.68.68 0 01.15.16l2.12.86a.66.66 0 01.44.1l1.13 1.95a.62.62 0 01.44.27h.9a.62.62 0 01.44-.14l1.13 1.95a.62.62 0 01.44.27h.44l-1.13 1.95a.62.62 0 01-.44.27H7.6a.62.62 0 01-.44-.14l-2.12-.86a.68.68 0 01-.15-.16 10 10 0 01-.32-.94c-.03-.18-.18-.26-.36-.2l-.35.06a10 10 0 010 1.96c.12 0 .22.08.36.2l2.12.86a.66.66 0 01.44.1l1.13 1.95a.62.62 0 01.44.27h.9a.62.62 0 01.44-.14l1.13-1.95a.62.62 0 01.44-.27h.44a.62.62 0 01.44.14l1.13 1.95a.62.62 0 01.44.14h.44a.62.62 0 01.44-.14l1.13-1.95a.62.62 0 01.44-.14l2.12.86a.68.68 0 01.15.16 10 10 0 01.32.94c.03.18.18.26.36.2l.35-.06a10 10 0 010-1.96zM12 15.5a3.5 3.5 0 110-7 3.5 3.5 0 010 7z"/></svg>
           </button>
         </div>
+      </div>
+      <div class="chip-row">
+        <button id="printer-chip" class="pr-chip" title="Switch printer">
+          <span class="dot asleep"></span><span class="nm">…</span><span class="chev">▾</span>
+        </button>
       </div>
       <nav>
         <button data-tab="status">Status</button>
@@ -1151,15 +1402,28 @@ function render() {
   renderCalc()
   syncImportButtons()
   refreshPrinterStatus()
-  const p = document.getElementById('net-pill')
-  if (p) p.onclick = () => { p.classList.add('busy'); p.textContent = '… '; refreshPrinterStatus() }
+  const chip = document.getElementById('printer-chip')
+  if (chip) chip.onclick = openPrinterSheet
+  renderChip()
 }
+// The header's only live part is the printer chip — "re-render header" = chip.
+function renderHeader() { renderChip() }
 
 window.addEventListener('load', () => {
   document.querySelectorAll('img[data-lazy]').forEach(img => {
     img.addEventListener('load', () => {}, { once: true })
   })
 })
+
+// Multi-printer mirror: state.printerUrl always reflects the ACTIVE printer,
+// so older code paths (and a downgrade to a single-printer build) keep working.
+syncPrinterUrl()
+if (state.multiMigrated) {
+  // one-time notice after the single-printer → fleet upgrade (see state.js)
+  setTimeout(() => toast('Your printer moved to Settings — you can add more there.'), 400)
+  state.multiMigrated = false
+  persist()
+}
 
 render()
 setTab('status')

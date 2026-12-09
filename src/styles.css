@@ -242,3 +242,71 @@ button.danger:active{background:#3a1616}
   -webkit-appearance:none;appearance:none}
 .stat-pick button{margin-top:6px}
 .stat-hint{font-size:11px;color:var(--mut);margin-top:10px;line-height:1.55}
+/* ---------- multi-printer fleet ---------- */
+/* header selector chip (replaces the old reachability pill) */
+.chip-row{display:flex}
+.pr-chip{display:inline-flex;align-items:center;gap:8px;max-width:78%;
+  background:var(--panel);border:1px solid var(--line);border-radius:999px;
+  color:var(--tx);font-size:14px;font-weight:600;padding:6px 12px;cursor:pointer}
+.pr-chip .nm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pr-chip .chev{color:var(--mut);font-size:11px}
+.pr-chip .dot,.fdot{width:9px;height:9px;border-radius:50%;flex:0 0 auto;background:var(--mut)}
+.pr-chip .dot.ok,.fdot.ok{background:var(--acc)}
+.pr-chip .dot.print,.fdot.print{background:var(--warn)}
+.pr-chip .dot.err,.fdot.err{background:var(--err)}
+.pr-chip .dot.asleep,.fdot.asleep{background:#556070}
+
+/* printer switcher sheet */
+.pr-sheet{position:fixed;inset:0;background:rgba(4,7,12,.62);z-index:60;
+  display:flex;align-items:flex-end;justify-content:center}
+.pr-sheet-card{width:100%;max-width:720px;background:var(--panel);
+  border-top:1px solid var(--line);border-radius:16px 16px 0 0;padding:14px 14px calc(16px + env(safe-area-inset-bottom));
+  display:flex;flex-direction:column;gap:6px}
+.pr-sheet-head{color:var(--mut);font-size:12px;text-transform:uppercase;letter-spacing:.8px;padding:2px 4px 8px}
+.pr-sheet-row{display:flex;align-items:center;gap:10px;background:var(--panel2);
+  border:1px solid var(--line);border-radius:10px;color:var(--tx);
+  font-size:15px;padding:12px 12px;cursor:pointer;text-align:left;width:100%}
+.pr-sheet-row.on{border-color:var(--acc)}
+.pr-sheet-nm{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
+.pr-sheet-ip{color:var(--mut);font-size:12px}
+.pr-sheet-check{color:var(--acc);font-weight:700}
+.pr-sheet-row.add{justify-content:center;color:var(--acc);background:transparent;border-style:dashed}
+
+/* status fleet grid: 2-up on phones; 3+ wraps (never 3 cramped columns) */
+.status-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px}
+.fleet-banner{grid-area:1/-1;background:var(--panel);border:1px dashed var(--line);
+  border-radius:10px;color:var(--mut);font-size:13px;padding:10px 12px;margin-bottom:2px}
+.pstat-card{background:var(--panel);border:1px solid var(--line);border-radius:12px;
+  padding:10px 12px;min-height:104px;cursor:pointer;display:flex;flex-direction:column;gap:6px}
+.pstat-card.expanded{grid-column:1/-1}
+.pstat-card.asleep{opacity:.55;border-style:dashed}
+.pstat-head{display:flex;align-items:center;gap:8px;min-width:0}
+.pstat-name{font-weight:700;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pstat-caret{margin-left:auto;color:var(--mut)}
+.pstat-state{font-size:13px;color:var(--mut)}
+.pstat-state.printing{color:var(--warn);font-weight:700}
+.pstat-state.err{color:var(--err);font-weight:700}
+.pstat-state.asleep{color:var(--mut)}
+.pstat-prog{font-size:12px;color:var(--mut)}
+.pstat-seen{font-size:12px;color:var(--mut);margin-top:auto}
+.pstat-temps{display:flex;gap:8px;flex-wrap:wrap}
+.tchip{background:var(--panel2);border:1px solid var(--line);border-radius:8px;
+  font-size:12px;padding:2px 7px;color:var(--tx)}
+.tchip b{color:var(--mut);font-weight:600}
+.pstat-foot{font-size:11px;color:var(--mut);margin-top:4px}
+
+/* row origin badge + filter chips */
+.pr-badge{display:inline-block;max-width:72px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  font-size:10px;font-weight:700;border-radius:6px;padding:1px 6px;margin-right:6px;vertical-align:1px}
+.prb-0{background:#12463a;color:#7ce8c9}.prb-1{background:#3a2f14;color:#f2c14e}
+.prb-2{background:#17364d;color:#8ecdf5}.prb-3{background:#3d2138;color:#e6a8dd}
+.prb-4{background:#2c3320;color:#c6dd8a}.prb-5{background:#3a2626;color:#f0a3a3}
+.pr-filter{display:flex;gap:6px;flex-wrap:wrap;margin:2px 0 10px}
+.pr-chip-f{background:var(--panel);border:1px solid var(--line);border-radius:999px;
+  color:var(--mut);font-size:12px;font-weight:600;padding:4px 12px;cursor:pointer}
+.pr-chip-f.on{border-color:var(--acc);color:var(--acc)}
+
+/* settings printer rows */
+.printers-card .prow{display:flex;align-items:center;gap:8px;margin:6px 0}
+.printers-card .prow .p-name{flex:1 1 34%;min-width:0}
+.printers-card .prow .p-url{flex:1 1 44%;min-width:0}

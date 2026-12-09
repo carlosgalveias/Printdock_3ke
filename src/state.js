@@ -18,6 +18,10 @@ export const defaultState = {
   currency: 'EUR',
   // printer
   printerUrl: 'ws://192.168.1.101:9999',
+  // Multi-printer fleet. printerUrl above stays a MIRROR of the active
+  // printer's URL (legacy code + rollback), never edited directly anymore.
+  printers: [],          // [{id, name, url, removed?}] — id immutable; names display-only
+  activePrinterId: '',   // selected printer; history rows reference printers by id
   // imported history (from the KE)
   history: [],
   // per-print material the user set (keyed by gcode filename). Survives re-import.
@@ -30,14 +34,33 @@ export const defaultState = {
 export function load() {
   try {
     const raw = localStorage.getItem(LS_KEY)
-    if (!raw) return structuredClone(defaultState)
+    if (!raw) return migrateMultiPrinter(structuredClone(defaultState))
     const p = JSON.parse(raw)
     // merge with defaults (forward-compat)
-    return { ...structuredClone(defaultState), ...p }
+    return migrateMultiPrinter({ ...structuredClone(defaultState), ...p })
   } catch (e) {
     console.warn('store load failed', e)
-    return structuredClone(defaultState)
+    return migrateMultiPrinter(structuredClone(defaultState))
   }
+}
+
+// Read-time migration from the single-printer era: if there's a printerUrl but
+// no printers[], create one printer (id 'p-legacy'), make it active and stamp
+// every existing history row with it. The storage KEY and the printerUrl field
+// are kept untouched — a downgrade to an older build still finds its data.
+export function migrateMultiPrinter(d) {
+  if (!Array.isArray(d.printers)) d.printers = []
+  if (!d.printers.length && d.printerUrl) {
+    d.printers = [{ id: 'p-legacy', name: 'My Printer', url: d.printerUrl }]
+    d.activePrinterId = 'p-legacy'
+    for (const j of d.history || []) if (!j.printer) j.printer = 'p-legacy'
+    if (localStorage.getItem(LS_KEY)) d.multiMigrated = true  // one-time toast (main.js)
+  }
+  if (!d.printers.some(x => x.id === d.activePrinterId && !x.removed)) {
+    const first = d.printers.find(x => !x.removed)
+    d.activePrinterId = first ? first.id : ''
+  }
+  return d
 }
 
 export function save(state) {
