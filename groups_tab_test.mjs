@@ -7,7 +7,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-const BASE = 'http://127.0.0.1:8099/'
+const BASE = `http://127.0.0.1:${process.env.PORT || 8099}/`
 let pass = 0, fail = 0
 const ok = m => { pass++; console.log('  PASS  ' + m) }
 const bad = m => { fail++; console.log('  FAIL  ' + m) }

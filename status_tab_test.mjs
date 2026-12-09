@@ -6,7 +6,7 @@
 import { chromium } from 'playwright-core'
 
 const EXE = 'C:\\Users\\carlo\\AppData\\Local\\ms-playwright\\chromium-1243\\chrome-win64\\chrome.exe'
-const BASE = 'http://127.0.0.1:8099'
+const BASE = `http://127.0.0.1:${process.env.PORT || 8099}`
 
 let pass = 0, fail = 0
 function check(name, cond) {

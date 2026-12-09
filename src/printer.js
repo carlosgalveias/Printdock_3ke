@@ -1,10 +1,11 @@
-// Ender 3 KE print-history client.
+// Ender 3 KE / V3 Neo print-history client.
 // Talks to the Creality WS control socket (default ws://<ip>:9999) and pulls
 // reqHistory (last 50 jobs) + reqGcodeFile (file list). Pure read-only.
 //
 // The socket is a push socket: it also streams unsolicited temperature
 // updates, so we wait for the two *named* response shapes instead of assuming
-// an order:  {historyList:[...]}  and  {retGcodeFileInfo:...}.
+// an order:  {historyList:[...]}  and  {retGcodeFileInfo:...}  (KE) or
+// {retGcodeFileInfo2:[...]}  (V3 Neo — array of rich objects, no totalNum).
 
 function _hostOfRaw(wsUrl) {
   const u = new URL(wsUrl)
@@ -149,11 +150,14 @@ export async function startPrint(wsUrl, gcodePath) {
 }
 
 // Fetch one print's thumbnail PNG. Returns a Blob or null.
-export async function fetchThumbnail(base, gcodePath) {
+// Timeout-guarded: some Creality endpoints (e.g. the Neo's /humbnail/ path)
+// accept the connection and then hang forever — a hung fetch would otherwise
+// stall the whole import backfill.
+export async function fetchThumbnail(base, gcodePath, timeout = 8000) {
   const u = thumbUrl(base, gcodePath)
   if (!u) return null
   try {
-    const r = await fetch(u, { mode: 'cors' })
+    const r = await fetch(u, { mode: 'cors', signal: AbortSignal.timeout(timeout) })
     if (!r.ok) return null
     const b = await r.blob()
     return b.type.startsWith('image/') ? b : null
@@ -166,7 +170,10 @@ const waitFor = (ms, label) => new Promise((_, rej) =>
   setTimeout(() => rej(new Error(label + ': timed out')), ms))
 
 // Pull the FULL gcode library from the SD (all files, not just history's 50).
-// Each fileInfo entry is: path : name : size(bytes) : layer(mm) : mtime : mm : thumb
+// KE:   retGcodeFileInfo.fileInfo — ';'-joined entries, each
+//       path : name : size(bytes) : layer(mm) : mtime : mm : thumb
+// Neo:  retGcodeFileInfo2 — an ARRAY of rich objects
+//       { name, path, file_size, create_time, consumables, timeCost, ... }
 export async function fetchLibrary(wsUrl, { onProgress } = {}) {
   const url = wsUrl.startsWith('ws') ? wsUrl : 'ws://' + wsUrl
   const base = baseFromWs(url)
@@ -183,7 +190,8 @@ export async function fetchLibrary(wsUrl, { onProgress } = {}) {
       let m
       try { m = typeof e.data === 'string' ? JSON.parse(e.data) : e.data } catch { return }
       if (!m || typeof m !== 'object') return
-      if (m.retGcodeFileInfo) { fileMsg = m.retGcodeFileInfo; onProgress && onProgress({ step: 'parsed' }); res() }
+      if (m.retGcodeFileInfo) { fileMsg = { ke: m.retGcodeFileInfo }; onProgress && onProgress({ step: 'parsed' }); res() }
+      else if (Array.isArray(m.retGcodeFileInfo2)) { fileMsg = { neo: m.retGcodeFileInfo2 }; onProgress && onProgress({ step: 'parsed' }); res() }
     }
   })
   try { await Promise.race([done, waitFor(12000, 'printer')]) } finally { try { ws.close() } catch {} }
@@ -191,7 +199,12 @@ export async function fetchLibrary(wsUrl, { onProgress } = {}) {
   return { base, files }
 }
 
-function parseFileList(fi, base) {
+function parseFileList(msg, base) {
+  if (msg.neo) return parseFileListNeo(msg.neo, base)
+  return parseFileListKe(msg.ke || {}, base)
+}
+
+function parseFileListKe(fi, base) {
   const out = []
   for (const e of (fi.fileInfo || '').split(';')) {
     if (!e) continue
@@ -207,6 +220,29 @@ function parseFileList(fi, base) {
       materialMm: +mm || 0,
       source: 'file',
       thumbUrl: thumbUrl(base, path + '/' + name),
+    })
+  }
+  out.sort((a, b) => (b.start || 0) - (a.start || 0))
+  return out
+}
+
+// V3 Neo (model F033): retGcodeFileInfo2 array -> same normalized rows as KE.
+// timeCost is SECONDS and consumables is filament mm — both real values here,
+// unlike the KE string where the caller parses duration from the filename.
+function parseFileListNeo(arr, base) {
+  const out = []
+  for (const e of Array.isArray(arr) ? arr : []) {
+    if (!e || !e.name) continue
+    const path = String(e.path || e.name).replace(/\\/g, '/')
+    out.push({
+      filename: path,
+      gcodeName: e.name,
+      delPath: path,                 // full SD path — printprt/deleteprt shape
+      start: +e.create_time || 0,
+      timeSec: +e.timeCost || 0,
+      materialMm: +e.consumables || 0,
+      source: 'file',
+      thumbUrl: thumbUrl(base, path), // /downloads/humbnail/<stem>.png works on Neo
     })
   }
   out.sort((a, b) => (b.start || 0) - (a.start || 0))
@@ -235,6 +271,7 @@ export async function fetchHistory(wsUrl, { onProgress } = {}) {
       if (!m || typeof m !== 'object') return
       if (Array.isArray(m.historyList) && !results.history) results.history = m
       if (m.retGcodeFileInfo && !results.files) results.files = m
+      if (Array.isArray(m.retGcodeFileInfo2) && !results.files) results.files = { neoFiles: m.retGcodeFileInfo2 }
       if (results.history && results.files) {
         onProgress && onProgress({ step: 'parsed' })
         res()
@@ -248,7 +285,9 @@ export async function fetchHistory(wsUrl, { onProgress } = {}) {
     try { ws.close() } catch {}
   }
   const jobs = parseJobs(results.history || {}, base)
-  return { base, jobs, fileCount: results.files?.retGcodeFileInfo?.totalNum || 0 }
+  const fileCount = results.files?.retGcodeFileInfo?.totalNum
+    || (results.files?.neoFiles || []).length || 0
+  return { base, jobs, fileCount }
 }
 
 function parseJobs(h, base) {

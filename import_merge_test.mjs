@@ -21,7 +21,7 @@ import os from 'node:os'
 import path from 'node:path'
 
 const EXE = 'C:\\Users\\carlo\\AppData\\Local\\ms-playwright\\chromium-1243\\chrome-win64\\chrome.exe'
-const HTTP = 8099
+const HTTP = +(process.env.PORT || 8099)
 const DIST = path.join(process.cwd(), 'dist')
 
 let pass = 0, fail = 0
