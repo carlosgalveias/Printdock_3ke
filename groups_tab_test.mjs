@@ -17,7 +17,7 @@ const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'fc-groups-e2e-'))
 
 // 3 measured-history rows (no source) + 1 gcode-library row (source:'file').
 const FAKE_ROWS = [
-  { gcodeName: 'A_PETG_12h00m.gcode', material: 'PETG', materialMm: 80, timeSec: 43200, group: '', qty: 2, start: 1758000000 },
+  { gcodeName: 'A_PETG_12h00m.gcode', material: 'PETG', materialMm: 80, timeSec: 43200, group: '', qty: 2, start: 1758000000, delPath: '/usr/data/printer_data/gcodes/A_PETG_12h00m.gcode' },
   { gcodeName: 'B_PLA_10h00m.gcode', material: 'PLA', materialMm: 50, timeSec: 36000, group: '', qty: 1, start: 1758000100 },
   { gcodeName: 'C_ABS_8h00m.gcode', material: 'ABS', materialMm: 30, timeSec: 28800, group: '', qty: 1, start: 1758000200 },
   { gcodeName: 'D_ABS_FILE_6h00m.gcode', material: 'ABS', materialMm: 20, timeSec: 21600, group: '', qty: 1, source: 'file', start: 1758000300 },
@@ -49,9 +49,11 @@ await page.route('**/*', async r => {
 })
 await page.addInitScript(s => { localStorage.setItem('printdock.v1', s) }, JSON.stringify(SEED))
 
-// New-group prompt answers: 1st -> 'NewGrp'
-let promptCalls = 0
+// New-group prompt answers: 1st -> 'NewGrp'; confirm() calls are counted
+// (the group play-button regression check asserts one fired).
+let promptCalls = 0, confirmCalls = 0
 await page.on('dialog', async d => {
+  if (d.type() === 'confirm') { confirmCalls++; await d.accept().catch(() => {}); return }
   const v = d.type() === 'prompt' ? ['NewGrp', '2nd'][promptCalls++] : ''
   await d.accept(v).catch(() => {})
 })
@@ -163,6 +165,17 @@ check('aggregate math unchanged after expand/collapse', subAfter.includes('130 m
 await tab('calc')
 await tab('groups')
 check('back to groups still shows 1', (await ev(aggNames)).length === 1)
+
+// ============ REGRESSION: play button inside an expanded group ============
+// Bug: renderGroups scoped bindRowEditors with '.agg[data-grp] > .agg-body',
+// but data-grp lives on .agg-body itself -> selector null -> NO row handlers
+// (play/mat/qty/del/3D) were bound inside group cards.
+await ev(`document.querySelector('#jobs-grp .agg-toggle').click()`)  // expand
+await page.waitForTimeout(250)
+const confirmBefore = confirmCalls
+await ev(`document.querySelector('#jobs-grp .agg-body.open .job-playbtn').click()`)
+await page.waitForTimeout(400)
+check('play button inside group fires the print confirm', confirmCalls > confirmBefore)
 
 await browser.close()
 try { fs.rmSync(profile, { recursive: true, force: true }) } catch {}

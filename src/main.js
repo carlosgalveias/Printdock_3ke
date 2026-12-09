@@ -250,8 +250,9 @@ function renderGroups() {
       }).join('')}
     </div>`
   aggs.forEach(a => {
-    // bind the component rows inside this card (mat / grp / qnt / 3D / delete)
-    const body = box.querySelector(`.agg[data-grp="${CSS.escape(a.name)}"] > .agg-body`)
+    // bind the component rows inside this card (mat / grp / qnt / 3D / delete / play).
+    // NOTE: data-grp lives on the .agg-body itself, NOT on the .agg wrapper.
+    const body = box.querySelector(`.agg-body[data-grp="${CSS.escape(a.name)}"]`)
     if (body) bindRowEditors(a.parts, body)
   })
   bindGroupCards(box)
